@@ -16,12 +16,17 @@ CMAKE_OPTIONS+=" -DCMAKE_INSTALL_PREFIX:STRING=${PRODUCT_INSTALL}"
 CMAKE_OPTIONS+=" -DCMAKE_BUILD_TYPE:STRING=Release"
 CMAKE_OPTIONS+=" -DCGNS_BUILD_SHARED:BOOL=ON"
 
+libExtension=so
+if [ "$DIST_NAME" = "macOS" ]; then
+    libExtension=dylib
+fi
+
 #add hdf5 support (tuleap spns #8161 and bos #26358)
 CMAKE_OPTIONS+=" -DCGNS_ENABLE_HDF5:BOOL=ON"
 CMAKE_OPTIONS+=" -DHDF5_LIBRARY=${HDF5_ROOT_DIR}/lib"
 CMAKE_OPTIONS+=" -DHDF5_DIR:PATH=${HDF5_ROOT_DIR}/share/cmake"
 CMAKE_OPTIONS+=" -DHDF5_INCLUDE_PATH:PATH=${HDF5_ROOT_DIR}/include"
-CMAKE_OPTIONS+=" -DHDF5_LIBRARY:FILEPATH=${HDF5_ROOT_DIR}/lib/libhdf5.so"
+CMAKE_OPTIONS+=" -DHDF5_LIBRARY:FILEPATH=${HDF5_ROOT_DIR}/lib/libhdf5.${libExtension}"
 CMAKE_OPTIONS+=" -DHDF5_NEED_ZLIB=ON"
 
 if [ -n "$SAT_HPC" ]
@@ -39,6 +44,11 @@ if [ $VERSION == "4.2.0" ]; then
     echo "WARNING: switching OFF 64 bits support!"
     CMAKE_OPTIONS+=" -DCGNS_ENABLE_64BIT:BOOL=OFF"
 fi
+
+if [ "$DIST_NAME" = "macOS" ]; then
+    CMAKE_OPTIONS+=" ${SAT_CMAKE_OPTIONS}"
+fi
+
 echo
 echo "*** cmake" $CMAKE_OPTIONS
 cmake $CMAKE_OPTIONS $SOURCE_DIR

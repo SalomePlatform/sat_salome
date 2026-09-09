@@ -52,9 +52,19 @@ default :
     patches : []
 }
 
+default_macOS :
+{
+    cmake_options : " -DFREETYPE_LIBRARY=${FREETYPE_ROOT_DIR}/lib/libfreetype.dylib -DFREETYPE_INCLUDE_DIRS=${FREETYPE_ROOT_DIR}/include"
+}
+
 default_win :
 {
   patches : []
+}
+
+version_V9_16_0_macOS :
+{
+    patches : ["yacs-pr3-v9_16_0-macos.patch"]
 }
 
 version_master_FD32:

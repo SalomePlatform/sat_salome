@@ -21,6 +21,11 @@ CMAKE_OPTIONS+=" -DWITH_tests=ON"
 CMAKE_OPTIONS+=" -DWITH_demos=ON"
 CMAKE_OPTIONS+=" -DCGAL_ENABLE_TESTING=ON"
 
+if [ $DIST_NAME = "macOS" ]; then
+    CMAKE_OPTIONS+=" $SAT_CMAKE_OPTIONS"
+    CMAKE_OPTIONS+=" -DBoost_ROOT=${BOOST_ROOT_DIR}"
+fi
+
 echo "*** cmake" $CMAKE_OPTIONS
 cmake $CMAKE_OPTIONS $SOURCE_DIR
 if [ $? -ne 0 ]; then

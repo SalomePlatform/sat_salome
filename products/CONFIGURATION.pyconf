@@ -36,6 +36,11 @@ default_UB26_04:
   patches: ['CONFIGURATION_scotch_7.patch', 'CONFIGURATION_boost_1_89.patch']
 }
 
+version_V9_16_0_macOS:
+{
+  patches: ['configuration-pr4-v9_16_0-macos.patch']
+}
+
 version_V9_16_0_UB26_04:
 {
   patches: ['CONFIGURATION_scotch_7.patch', 'CONFIGURATION_boost_1_89.patch']

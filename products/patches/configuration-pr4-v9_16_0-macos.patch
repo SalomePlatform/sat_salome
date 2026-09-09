@@ -1,0 +1,877 @@
+diff --git a/cmake/ConfigureRPathPostEx.cmake b/cmake/ConfigureRPathPostEx.cmake
+index 802283a..377285e 100644
+--- a/cmake/ConfigureRPathPostEx.cmake
++++ b/cmake/ConfigureRPathPostEx.cmake
+@@ -21,6 +21,7 @@
+ 
+ # Define the path to the Python script (relative path)
+ set(PYTHON_SCRIPT "${CMAKE_CURRENT_LIST_DIR}/configure_rpath_relative.py")
++set(PYTHON_SCRIPT_MACOS "${CMAKE_CURRENT_LIST_DIR}/configure_rpath_macos.py")
+ 
+ # Macro to add post install RPATH configuration
+ function(configure_rpath_post_install directories)
+@@ -40,6 +41,28 @@ function(configure_rpath_post_install directories)
+     # Convert the list of directories to a space-separated string
+     string(REPLACE ";" " " directories_str "${absolute_directories}")
+ 
++    if(APPLE)
++        # configure_rpath_relative.py handles ELF files only (readelf, chrpath).
++        # On macOS: $ORIGIN -> @loader_path, absolute rpaths -> @loader_path relative
++        # ones, and relative rpaths to the products that provide the @rpath
++        # dependencies (e.g. libKERNELBasics.dylib from SALOMEBOOTSTRAP).
++        install(CODE "
++        execute_process(
++            COMMAND ${PYTHON_EXECUTABLE} ${PYTHON_SCRIPT_MACOS} --prefix \"\${CMAKE_INSTALL_PREFIX}\" ${directories_str}
++            RESULT_VARIABLE result
++            OUTPUT_VARIABLE output
++            ERROR_VARIABLE error
++            OUTPUT_STRIP_TRAILING_WHITESPACE
++        )
++        if(result)
++            message(FATAL_ERROR \"Error configuring RPATH: \${output}\${error}\")
++        else()
++            message(STATUS \"RPATH configured successfully: \${output}\")
++        endif()
++        ")
++        return()
++    endif()
++
+     install(CODE "
+         execute_process(
+             COMMAND ${PYTHON_EXECUTABLE} ${PYTHON_SCRIPT} ${MAX_RPATH_LENGTH} \"${directories_str}\"
+diff --git a/cmake/FindSalomeBoost.cmake b/cmake/FindSalomeBoost.cmake
+index 94cd070..876df8d 100644
+--- a/cmake/FindSalomeBoost.cmake
++++ b/cmake/FindSalomeBoost.cmake
+@@ -28,6 +28,9 @@ SET(Boost_USE_MULTITHREADED      ON)
+ SET(Boost_USE_STATIC_RUNTIME     OFF)
+ SET(Boost_NO_BOOST_CMAKE         ON)
+ SET(SalomeBoost_COMPONENTS       filesystem regex system thread date_time chrono serialization)
++IF (APPLE)
++    SET(SalomeBoost_COMPONENTS       filesystem regex thread date_time chrono serialization)
++ENDIF()
+ SET(SalomeBoost_FIND_COMPONENTS ${SalomeBoost_COMPONENTS})
+ 
+ IF(WIN32)
+diff --git a/cmake/FindSalomeMEDFile.cmake b/cmake/FindSalomeMEDFile.cmake
+index bdcf6b0..e0c5cd0 100644
+--- a/cmake/FindSalomeMEDFile.cmake
++++ b/cmake/FindSalomeMEDFile.cmake
+@@ -32,28 +32,69 @@ IF(MEDFile_FOUND)
+   SALOME_ACCUMULATE_HEADERS(MEDFILE_INCLUDE_DIRS)
+   SALOME_ACCUMULATE_ENVIRONMENT(LD_LIBRARY_PATH ${MEDFILE_LIBRARIES})
+ 
+-  # Check size of med_int
+-  SET(_med_int_cxx ${CMAKE_BINARY_DIR}${CMAKE_FILES_DIRECTORY}/CMakeTmp/check_med_int_size.cxx)
+-  FILE(WRITE ${_med_int_cxx}
+-       "#include <med.h>\n#include <stdio.h>\nint main(){printf(\"%d\", sizeof(med_int)); return 0;}")
+-  TRY_RUN(_med_int_run_result _med_int_compile_results
+-          ${CMAKE_BINARY_DIR} ${_med_int_cxx}
+-          CMAKE_FLAGS "-DINCLUDE_DIRECTORIES:STRING=${MEDFILE_INCLUDE_DIRS};${HDF5_INCLUDE_DIR}"
+-	  LINK_LIBRARIES ${MEDFILE_C_LIBRARIES} ${HDF5_LIBRARIES}
+-	  RUN_OUTPUT_VARIABLE _med_int_output)
+-  IF(_med_int_compile_results)
+-    SET(MED_INT_SIZE ${_med_int_output})
++  IF(APPLE)
++    # Check size of med_int.
++    # Compile-only test (no TRY_RUN): running a test executable linked to the
++    # MEDFile/HDF5 shared libraries fails on macOS (dylibs not found at run time,
++    # DYLD_LIBRARY_PATH stripped by SIP), which silently gave MED_INT_IS_LONG=FALSE.
++    # MED_INT_IS_LONG may also be forced with -DMED_INT_IS_LONG_OVERRIDE=ON|OFF.
++    SET(_med_int_size_found UNKNOWN)
++    FOREACH(_med_int_try_size 4 8)
++      SET(_med_int_cxx ${CMAKE_BINARY_DIR}${CMAKE_FILES_DIRECTORY}/CMakeTmp/check_med_int_size_${_med_int_try_size}.cxx)
++      FILE(WRITE ${_med_int_cxx}
++           "#include <med.h>\ntypedef char med_int_size_check[(sizeof(med_int) == ${_med_int_try_size}) ? 1 : -1];\nint main(){ return 0; }\n")
++      TRY_COMPILE(_med_int_compile_result
++                  ${CMAKE_BINARY_DIR} ${_med_int_cxx}
++                  CMAKE_FLAGS "-DINCLUDE_DIRECTORIES:STRING=${MEDFILE_INCLUDE_DIRS};${HDF5_INCLUDE_DIR}"
++                  OUTPUT_VARIABLE _med_int_compile_output)
++      IF(_med_int_compile_result)
++        SET(_med_int_size_found ${_med_int_try_size})
++      ENDIF()
++      UNSET(_med_int_compile_result CACHE)
++      UNSET(_med_int_compile_result)
++    ENDFOREACH()
++    SET(MED_INT_SIZE ${_med_int_size_found})
++    IF(DEFINED MED_INT_IS_LONG_OVERRIDE)
++      SET(MED_INT_IS_LONG ${MED_INT_IS_LONG_OVERRIDE})
++    ELSEIF(MED_INT_SIZE EQUAL 8)
++      SET(MED_INT_IS_LONG TRUE)
++    ELSEIF(MED_INT_SIZE EQUAL 4)
++      SET(MED_INT_IS_LONG FALSE)
++    ELSE()
++      MESSAGE(FATAL_ERROR "MEDFile: could not determine size of med_int "
++                          "(includes: ${MEDFILE_INCLUDE_DIRS};${HDF5_INCLUDE_DIR}). "
++                          "Last compiler output:\n${_med_int_compile_output}\n"
++                          "Set -DMED_INT_IS_LONG_OVERRIDE=ON|OFF to bypass this check.")
++    ENDIF()
++    MESSAGE(STATUS "MEDFile: size of med_int is ${MED_INT_SIZE} (MED_INT_IS_LONG=${MED_INT_IS_LONG})")
++    UNSET(_med_int_cxx)
++    UNSET(_med_int_size_found)
++    UNSET(_med_int_try_size)
++    UNSET(_med_int_compile_output)
+   ELSE()
+-    SET(MED_INT_SIZE UNKNOWN)
++    # Check size of med_int
++    SET(_med_int_cxx ${CMAKE_BINARY_DIR}${CMAKE_FILES_DIRECTORY}/CMakeTmp/check_med_int_size.cxx)
++    FILE(WRITE ${_med_int_cxx}
++         "#include <med.h>\n#include <stdio.h>\nint main(){printf(\"%d\", sizeof(med_int)); return 0;}")
++    TRY_RUN(_med_int_run_result _med_int_compile_results
++            ${CMAKE_BINARY_DIR} ${_med_int_cxx}
++            CMAKE_FLAGS "-DINCLUDE_DIRECTORIES:STRING=${MEDFILE_INCLUDE_DIRS};${HDF5_INCLUDE_DIR}"
++            LINK_LIBRARIES ${MEDFILE_C_LIBRARIES} ${HDF5_LIBRARIES}
++            RUN_OUTPUT_VARIABLE _med_int_output)
++    IF(_med_int_compile_results)
++      SET(MED_INT_SIZE ${_med_int_output})
++    ELSE()
++      SET(MED_INT_SIZE UNKNOWN)
++    ENDIF()
++    IF(MED_INT_SIZE EQUAL 8)
++      SET(MED_INT_IS_LONG TRUE)
++    ELSE()
++      SET(MED_INT_IS_LONG FALSE)
++    ENDIF()
++    MESSAGE(STATUS "MEDFile: size of med_int is ${MED_INT_SIZE}")
++    UNSET(_med_int_cxx)
++    UNSET(_med_int_run_result)
++    UNSET(_med_int_compile_results)
++    UNSET(_med_int_output)
+   ENDIF()
+-  IF(MED_INT_SIZE EQUAL 8)
+-    SET(MED_INT_IS_LONG TRUE)
+-  ELSE()
+-    SET(MED_INT_IS_LONG FALSE)
+-  ENDIF()
+-  MESSAGE(STATUS "MEDFile: size of med_int is ${MED_INT_SIZE}")
+-  UNSET(_med_int_cxx)
+-  UNSET(_med_int_run_result)
+-  UNSET(_med_int_compile_results)
+-  UNSET(_med_int_output)
+ ENDIF()
+diff --git a/cmake/FindSalomePythonLibs.cmake b/cmake/FindSalomePythonLibs.cmake
+index 2fd1772..b1520d8 100644
+--- a/cmake/FindSalomePythonLibs.cmake
++++ b/cmake/FindSalomePythonLibs.cmake
+@@ -40,17 +40,72 @@ IF(WIN32 AND NOT MINGW)
+   SET(PYTHON_INCLUDE_DIR "${PYTHON_ROOT_DIR}/include")
+ ENDIF()
+ IF(APPLE)
+-  FIND_PROGRAM(PYTHON_CONFIG_EXECUTABLE python-config)
+-  IF(NOT PYTHON_CONFIG_EXECUTABLE)
+-    MESSAGE(SEND_ERROR "python-config executable not found, but python is required.")
++  SET(_python_xy "${PYTHON_VERSION_MAJOR}.${PYTHON_VERSION_MINOR}")
++  # python-config of the detected interpreter first (PYTHON_ROOT_DIR, then the
++  # directory of PYTHON_EXECUTABLE), not one of another Python found in PATH
++  SET(_python_config_hints)
++  IF(PYTHON_ROOT_DIR)
++    LIST(APPEND _python_config_hints "${PYTHON_ROOT_DIR}/bin")
++  ENDIF()
++  IF(PYTHON_EXECUTABLE)
++    GET_FILENAME_COMPONENT(_python_exe_dir "${PYTHON_EXECUTABLE}" DIRECTORY)
++    LIST(APPEND _python_config_hints "${_python_exe_dir}")
++  ENDIF()
++  FIND_PROGRAM(PYTHON_CONFIG_EXECUTABLE
++    NAMES python${_python_xy}-config python${PYTHON_VERSION_MAJOR}-config
++    HINTS ${_python_config_hints})
++
++  # On macOS python-config is a Python script whose first line is the absolute
++  # path of the interpreter at install time: if this path no longer exists
++  # (moved or renamed installation) or the interpreter does not start, it
++  # prints nothing. The error was ignored and the include directory and the
++  # library were computed from an empty prefix (/include/python3.X).
++  SET(python_prefix)
++  SET(_python_prefix_from)
++  IF(PYTHON_CONFIG_EXECUTABLE)
++    EXECUTE_PROCESS(COMMAND ${PYTHON_CONFIG_EXECUTABLE} --prefix
++                    OUTPUT_VARIABLE python_prefix
++                    ERROR_VARIABLE _python_config_error
++                    RESULT_VARIABLE _python_config_result
++                    OUTPUT_STRIP_TRAILING_WHITESPACE
++                    ERROR_STRIP_TRAILING_WHITESPACE)
++    IF(NOT _python_config_result EQUAL 0 OR NOT IS_DIRECTORY "${python_prefix}")
++      MESSAGE(WARNING "\"${PYTHON_CONFIG_EXECUTABLE} --prefix\" failed "
++                      "(${_python_config_result}): '${python_prefix}' ${_python_config_error}")
++      SET(python_prefix)
++    ELSE()
++      SET(_python_prefix_from "${PYTHON_CONFIG_EXECUTABLE}")
++    ENDIF()
++  ENDIF()
++  # same value, asked to the detected interpreter
++  IF(NOT python_prefix AND PYTHON_EXECUTABLE)
++    EXECUTE_PROCESS(COMMAND ${PYTHON_EXECUTABLE} -c "import sysconfig; print(sysconfig.get_config_var('prefix'))"
++                    OUTPUT_VARIABLE python_prefix
++                    RESULT_VARIABLE _python_config_result
++                    OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
++    IF(NOT _python_config_result EQUAL 0 OR NOT IS_DIRECTORY "${python_prefix}")
++      SET(python_prefix)
++    ELSE()
++      SET(_python_prefix_from "${PYTHON_EXECUTABLE}")
++    ENDIF()
++  ENDIF()
++  IF(NOT python_prefix AND IS_DIRECTORY "${PYTHON_ROOT_DIR}")
++    SET(python_prefix "${PYTHON_ROOT_DIR}")
++    SET(_python_prefix_from "PYTHON_ROOT_DIR")
++  ENDIF()
++
++  IF(NOT python_prefix)
++    MESSAGE(SEND_ERROR "Python prefix not found (python${_python_xy}-config, "
++                       "PYTHON_EXECUTABLE, PYTHON_ROOT_DIR), but python is required.")
++  ELSE()
++    SET(PYTHON_INCLUDE_DIR ${python_prefix}/include/python${_python_xy})
++    SET(PYTHON_LIBRARY ${python_prefix}/lib/libpython${_python_xy}${CMAKE_SHARED_LIBRARY_SUFFIX})
++    SET(PYTHON_MAJOR_VERSION ${PYTHON_VERSION_MAJOR})
++    SET(PYTHON_MINOR_VERSION ${PYTHON_VERSION_MINOR})
++    MESSAGE(STATUS "Python prefix: ${python_prefix} (from ${_python_prefix_from})")
++    MESSAGE(STATUS "Python libraries: ${PYTHON_LIBRARY}")
++    MESSAGE(STATUS "Python include dir: ${PYTHON_INCLUDE_DIR}")
+   ENDIF()
+-  EXECUTE_PROCESS(COMMAND ${PYTHON_CONFIG_EXECUTABLE} --prefix OUTPUT_VARIABLE python_prefix OUTPUT_STRIP_TRAILING_WHITESPACE)
+-  SET(PYTHON_INCLUDE_DIR ${python_prefix}/include/python${PYTHON_VERSION_MAJOR}.${PYTHON_VERSION_MINOR})
+-  SET(PYTHON_LIBRARY ${python_prefix}/lib/libpython${PYTHON_VERSION_MAJOR}.${PYTHON_VERSION_MINOR}${CMAKE_SHARED_LIBRARY_SUFFIX})
+-  SET(PYTHON_MAJOR_VERSION ${PYTHON_VERSION_MAJOR})
+-  SET(PYTHON_MINOR_VERSION ${PYTHON_VERSION_MINOR})
+-  MESSAGE(STATUS "Python libraries: ${PYTHON_LIBRARY}")
+-  MESSAGE(STATUS "Python include dir: ${PYTHON_INCLUDE_DIR}")
+ ENDIF()
+ 
+ SALOME_FIND_PACKAGE_AND_DETECT_CONFLICTS(PythonLibs PYTHON_INCLUDE_DIR 2)
+diff --git a/cmake/FindSalomeQt5.cmake b/cmake/FindSalomeQt5.cmake
+index a084778..fc2573a 100644
+--- a/cmake/FindSalomeQt5.cmake
++++ b/cmake/FindSalomeQt5.cmake
+@@ -55,7 +55,7 @@ ELSE()
+   LIST(APPEND Qt5_OPTIONAL_COMPONENTS WebEngineCore WebEngine WebEngineWidgets)
+ ENDIF()
+ 
+-IF(NOT WIN32)
++IF(NOT WIN32 AND NOT APPLE)
+   ## QtX11Extras package is used on Linux only
+   LIST(APPEND Qt5_FIND_COMPONENTS X11Extras)
+ ENDIF()
+diff --git a/cmake/FindSalomeScotch.cmake b/cmake/FindSalomeScotch.cmake
+index a8f77ce..d7f5c22 100644
+--- a/cmake/FindSalomeScotch.cmake
++++ b/cmake/FindSalomeScotch.cmake
+@@ -24,6 +24,14 @@
+ #  !! Please read the generic detection procedure in SalomeMacros.cmake !!
+ #
+ 
++# Scotch >= 7 installs lib/cmake/scotch/SCOTCHConfig.cmake, which only exports
++# imported targets (no SCOTCH_INCLUDE_DIRS / SCOTCH_LIBRARIES). On a case-insensitive
++# file system (macOS) the CONFIG-mode lookup for "Scotch" matches it, so force
++# MODULE mode (FindScotch.cmake) first; the macro below then skips its own lookup.
++IF(APPLE)
++  FIND_PACKAGE(Scotch MODULE QUIET)
++ENDIF()
++
+ SALOME_FIND_PACKAGE_AND_DETECT_CONFLICTS(Scotch SCOTCH_INCLUDE_DIRS 1)
+ #MARK_AS_ADVANCED()
+ 
+diff --git a/cmake/SalomeMacros.cmake b/cmake/SalomeMacros.cmake
+index 00fbb2f..a6e01a0 100644
+--- a/cmake/SalomeMacros.cmake
++++ b/cmake/SalomeMacros.cmake
+@@ -957,6 +957,9 @@ MACRO(SALOME_GENERATE_TESTS_ENVIRONMENT output)
+      IF(NOT ${_item} STREQUAL "LD_LIBRARY_PATH")
+        SET(_env "${_item}=$ENV{${_item}};${_env_${_item}}${sep}${_env}")
+      ENDIF()
++   ELSEIF(APPLE AND ${_item} STREQUAL "LD_LIBRARY_PATH")
++     STRING(REPLACE ";" ":" _iii "$ENV{DYLD_LIBRARY_PATH}")
++     SET(_env "DYLD_LIBRARY_PATH=${_iii}:${_env_${_item}}${sep}${_env}")
+    ELSE()
+      STRING(REPLACE ";" ":" _iii "$ENV{${_item}}")
+      SET(_env "${_item}=${_iii}:${_env_${_item}}${sep}${_env}")
+diff --git a/cmake/SalomeSetupPlatform.cmake b/cmake/SalomeSetupPlatform.cmake
+index e37edca..587e494 100644
+--- a/cmake/SalomeSetupPlatform.cmake
++++ b/cmake/SalomeSetupPlatform.cmake
+@@ -33,6 +33,28 @@ ELSE()
+   SET(MACHINE_IS_64 FALSE)
+ ENDIF()
+ 
++## Detect target processor family (x86 or ARM)
++## On Apple, CMAKE_OSX_ARCHITECTURES (when set) overrides the host processor
++IF(APPLE AND CMAKE_OSX_ARCHITECTURES)
++  LIST(LENGTH CMAKE_OSX_ARCHITECTURES _nb_osx_archs)
++  IF(_nb_osx_archs GREATER 1)
++    MESSAGE(WARNING "Universal builds (CMAKE_OSX_ARCHITECTURES=${CMAKE_OSX_ARCHITECTURES}) are not supported: "
++                    "SALOME prerequisites are single-architecture. Set CMAKE_OSX_ARCHITECTURES to arm64 or x86_64.")
++  ENDIF()
++  LIST(GET CMAKE_OSX_ARCHITECTURES 0 SALOME_TARGET_PROCESSOR)
++  UNSET(_nb_osx_archs)
++ELSE()
++  SET(SALOME_TARGET_PROCESSOR ${CMAKE_SYSTEM_PROCESSOR})
++ENDIF()
++STRING(TOLOWER "${SALOME_TARGET_PROCESSOR}" _target_proc_lc)
++IF(_target_proc_lc MATCHES "^(arm64|aarch64)")
++  SET(MACHINE_IS_ARM64 TRUE)
++ELSE()
++  SET(MACHINE_IS_ARM64 FALSE)
++ENDIF()
++UNSET(_target_proc_lc)
++
++
+ ## Force CMAKE_BUILD_TYPE to Release if not set
+ IF(NOT CMAKE_BUILD_TYPE)
+   SET(CMAKE_BUILD_TYPE $ENV{CMAKE_BUILD_TYPE})
+@@ -68,8 +90,8 @@ IF(WIN32)
+   ADD_DEFINITIONS(-D_UNICODE)
+   ADD_DEFINITIONS(-DPPRO_NT)                  # For medfile
+ ELSE()
+-  ## Linux specific:
+-  SET(PLATFORM_LIBS dl)                       # Dynamic loading (dlopen, dlsym)
++  ## Linux / macOS specific:
++  SET(PLATFORM_LIBS ${CMAKE_DL_LIBS})         # Dynamic loading (dlopen, dlsym)
+   IF(MACHINE_IS_64) 
+     ADD_DEFINITIONS(-DPCLINUX64)
+   ENDIF(MACHINE_IS_64)
+@@ -89,6 +111,37 @@ IF(APPLE)
+     SET(CMAKE_C_COMPILER gcc)
+     SET(CMAKE_CXX_COMPILER g++)
+   ENDIF()
++
++  # Most SALOME projects require CMake 2.8 only, which leaves policy CMP0042 OLD:
++  # installed dylibs would then get a bare install name (e.g. "libSalomeNS.dylib")
++  # that dyld can only resolve through DYLD_LIBRARY_PATH, a variable that macOS
++  # strips when a protected binary (/bin/sh, /usr/bin/env...) is executed.
++  # Use @rpath install names and embed the install lib dirs plus the dirs of all
++  # linked prerequisites and upstream SALOME modules.
++  IF(NOT DEFINED CMAKE_MACOSX_RPATH)
++    SET(CMAKE_MACOSX_RPATH ON)
++  ENDIF()
++  IF(NOT DEFINED CMAKE_INSTALL_RPATH_USE_LINK_PATH)
++    SET(CMAKE_INSTALL_RPATH_USE_LINK_PATH ON)
++  ENDIF()
++  LIST(APPEND CMAKE_INSTALL_RPATH "${CMAKE_INSTALL_PREFIX}/lib/salome" "${CMAKE_INSTALL_PREFIX}/lib")
++  LIST(REMOVE_DUPLICATES CMAKE_INSTALL_RPATH)
++
++  # Python extension modules and plugins are MODULE libraries (Mach-O bundles):
++  # like ELF shared objects on Linux, let them resolve the Python C-API and the
++  # symbols of the host process at load time instead of failing at link time.
++  IF(NOT CMAKE_MODULE_LINKER_FLAGS MATCHES "dynamic_lookup")
++    SET(CMAKE_MODULE_LINKER_FLAGS "${CMAKE_MODULE_LINKER_FLAGS} -undefined dynamic_lookup")
++  ENDIF()
++
++  # Unlike ELF shared objects, dylibs must not have undefined symbols. The right fix is
++  # to add the missing libraries to TARGET_LINK_LIBRARIES; this option is a porting aid
++  # that restores the Linux behaviour for every dylib of the project being configured.
++  OPTION(SALOME_APPLE_UNDEFINED_DYNAMIC_LOOKUP "Let dylibs resolve undefined symbols at load time" OFF)
++  MARK_AS_ADVANCED(SALOME_APPLE_UNDEFINED_DYNAMIC_LOOKUP)
++  IF(SALOME_APPLE_UNDEFINED_DYNAMIC_LOOKUP AND NOT CMAKE_SHARED_LINKER_FLAGS MATCHES "dynamic_lookup")
++    SET(CMAKE_SHARED_LINKER_FLAGS "${CMAKE_SHARED_LINKER_FLAGS} -undefined dynamic_lookup")
++  ENDIF()
+ ENDIF()
+ 
+ # Compiler flags for coverage testing
+diff --git a/cmake/configure_rpath_macos.py b/cmake/configure_rpath_macos.py
+new file mode 100755
+index 0000000..ebd92e8
+--- /dev/null
++++ b/cmake/configure_rpath_macos.py
+@@ -0,0 +1,340 @@
++#! /usr/bin/env python3
++# Copyright (C) 2025-2026  CEA, EDF
++#
++# This library is free software; you can redistribute it and/or
++# modify it under the terms of the GNU Lesser General Public
++# License as published by the Free Software Foundation; either
++# version 2.1 of the License, or (at your option) any later version.
++#
++# This library is distributed in the hope that it will be useful,
++# but WITHOUT ANY WARRANTY; without even the implied warranty of
++# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++# Lesser General Public License for more details.
++#
++# You should have received a copy of the GNU Lesser General Public
++# License along with this library; if not, write to the Free Software
++# Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307 USA
++#
++# See http://www.salome-platform.org/ or email : webmaster.salome@opencascade.com
++#
++
++"""
++macOS counterpart of configure_rpath_relative.py (which handles ELF files only).
++
++For every Mach-O file (executable, dylib, bundle) found in the given directories:
++
++  1. LC_RPATH entries are rewritten:
++       $ORIGIN...           -> @loader_path...  (dyld does not know $ORIGIN:
++                                                 the INSTALL_RPATH "$ORIGIN..." set
++                                                 on the targets resolve nothing)
++       a:b (one entry)      -> two entries      (a colon-separated INSTALL_RPATH
++                                                 is a single LC_RPATH on macOS)
++       absolute path        -> @loader_path relative path, if it is under the
++                                                 search root (sibling products of
++                                                 the install prefix); kept otherwise
++       relative path        -> @loader_path/<path>
++       duplicates           -> removed           (rejected by recent dyld)
++  2. every @rpath/<name> dependency that is still unresolved is looked for in
++     the search root (default: the parent of the install prefix, i.e. the sat
++     INSTALL directory: <root>/*/lib and <root>/*/*/lib, e.g.
++     SALOMEBOOTSTRAP/__RUN_SALOME__/lib/salome) and in --search-dir
++     directories; a relative rpath to the
++     directory that provides it is added (e.g. libKERNELBasics.dylib provided by
++     SALOMEBOOTSTRAP).
++  3. modified files whose code signature became invalid are re-signed ad hoc.
++
++It is called at the end of the install step (ConfigureRPathPostEx.cmake) or by hand:
++
++  configure_rpath_macos.py --prefix INSTALL/KERNEL INSTALL/KERNEL/bin/salome INSTALL/KERNEL/lib
++"""
++
++import argparse
++import glob
++import logging
++import os
++import struct
++import subprocess
++import sys
++
++MH_MAGIC, MH_MAGIC_64 = 0xfeedface, 0xfeedfacf
++FAT_MAGIC, FAT_MAGIC_64 = 0xcafebabe, 0xcafebabf
++LINKABLE_FILETYPES = (2, 6, 8)        # MH_EXECUTE, MH_DYLIB, MH_BUNDLE
++LOAD_DYLIB_CMDS = ("LC_LOAD_DYLIB", "LC_LOAD_WEAK_DYLIB", "LC_REEXPORT_DYLIB",
++                   "LC_LAZY_LOAD_DYLIB", "LC_LOAD_UPWARD_DYLIB")
++SYSTEM_PREFIXES = ("/usr/lib", "/System/", "/Library/Developer/",
++                   "/Applications/Xcode")
++ORIGIN_TOKENS = ("${ORIGIN}", "$ORIGIN")
++LIB_EXTENSIONS = (".dylib", ".so")
++
++
++def macho_filetype(path):
++    '''Mach-O file type of path (first architecture of a universal file),
++       None if path is not a Mach-O file'''
++    try:
++        with open(path, "rb") as f:
++            head = f.read(32)
++            if len(head) < 16:
++                return None
++            magic = struct.unpack("<I", head[:4])[0]
++            if magic in (MH_MAGIC, MH_MAGIC_64):
++                return struct.unpack("<I", head[12:16])[0]
++            magic = struct.unpack(">I", head[:4])[0]
++            if magic not in (FAT_MAGIC, FAT_MAGIC_64):
++                return None
++            nfat = struct.unpack(">I", head[4:8])[0]
++            if not 0 < nfat < 32:          # Java class files share FAT_MAGIC
++                return None
++            if magic == FAT_MAGIC:
++                offset = struct.unpack(">I", head[16:20])[0]
++            else:
++                offset = struct.unpack(">Q", head[16:24])[0]
++            f.seek(offset)
++            sub = f.read(16)
++            if len(sub) < 16 or struct.unpack("<I", sub[:4])[0] not in (MH_MAGIC, MH_MAGIC_64):
++                return None
++            return struct.unpack("<I", sub[12:16])[0]
++    except (IOError, OSError, struct.error):
++        return None
++
++
++def run(cmd):
++    return subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
++                          universal_newlines=True)
++
++
++class MachOInfo(object):
++    '''install name, dependencies and rpaths (first architecture), from otool -l'''
++
++    def __init__(self, path):
++        self.id = None
++        self.deps = []
++        self.rpaths = []                   # file order, duplicates kept
++        cmd = None
++        arch_sections = 0
++        for line in run(["otool", "-l", path]).stdout.splitlines():
++            if "(architecture " in line and line.rstrip().endswith(":"):
++                arch_sections += 1
++                if arch_sections > 1:
++                    break
++                continue
++            s = line.strip()
++            if s.startswith("cmd "):
++                cmd = s.split()[1]
++                continue
++            if not s.startswith(("name ", "path ")):
++                continue
++            value = s[5:].rsplit(" (offset", 1)[0].strip()
++            if cmd in LOAD_DYLIB_CMDS:
++                self.deps.append(value)
++            elif cmd == "LC_ID_DYLIB":
++                self.id = value
++            elif cmd == "LC_RPATH":
++                self.rpaths.append(value)
++
++    def rpath_dependencies(self):
++        return [d[len("@rpath/"):] for d in self.deps
++                if d.startswith("@rpath/") and d != self.id]
++
++
++def loader_rpath(file_path, target_dir):
++    rel = os.path.relpath(os.path.realpath(target_dir),
++                          os.path.realpath(os.path.dirname(file_path)))
++    return "@loader_path" if rel == "." else "@loader_path/" + rel
++
++
++def is_under(path, root):
++    path, root = os.path.realpath(path), os.path.realpath(root)
++    return path == root or path.startswith(root + os.sep)
++
++
++class MacOSRPathManager(object):
++
++    def __init__(self, search_root, search_dirs, dry_run=False):
++        self.search_root = search_root
++        self.search_dirs = [d for d in search_dirs if os.path.isdir(d)]
++        self.dry_run = dry_run
++        self.index = None                  # library name -> directory
++        self.nb_modified = 0
++        self.unresolved = []
++
++    # -- libraries available in the search root ---------------------------------
++    def lib_roots(self):
++        '''--search-dir directories, then <root>/*/lib and <root>/*/*/lib
++           (SALOMEBOOTSTRAP installs in __RUN_SALOME__/lib/salome)'''
++        roots = list(self.search_dirs)
++        if self.search_root and os.path.isdir(self.search_root):
++            for pattern in (("*", "lib"), ("*", "*", "lib")):
++                roots += sorted(d for d in glob.glob(os.path.join(self.search_root, *pattern))
++                                if os.path.isdir(d))
++        return roots
++
++    def build_index(self):
++        self.index = {}
++        for root_dir in self.lib_roots():
++            for root, dirs, files in os.walk(root_dir):
++                # libraries are not looked for in Python packages, docs...
++                dirs[:] = [d for d in dirs
++                           if d not in ("site-packages", "pkgconfig", "cmake", "doc")]
++                real_root = os.path.realpath(root)
++                for name in files:
++                    if name.endswith(LIB_EXTENSIONS):
++                        self.index.setdefault(name, real_root)
++
++    def find_dir(self, name):
++        '''directory D such that D/name exists
++           (name = libfoo.dylib or QtCore.framework/Versions/5/QtCore)'''
++        if "/" in name:
++            for d in self.lib_roots():
++                if os.path.exists(os.path.join(d, name)):
++                    return os.path.realpath(d)
++            return None
++        if self.index is None:
++            self.build_index()
++        return self.index.get(name)
++
++    # -- rpath conversion ----------------------------------------------------------
++    def convert(self, path, piece):
++        for token in ORIGIN_TOKENS:
++            if piece.startswith(token):
++                return "@loader_path" + piece[len(token):]
++        if piece.startswith("@"):
++            return piece
++        if os.path.isabs(piece):
++            if piece.startswith(SYSTEM_PREFIXES):
++                return piece
++            if self.search_root and is_under(piece, self.search_root) and os.path.isdir(piece):
++                return loader_rpath(path, piece)
++            return piece                   # outside of the products: kept
++        return "@loader_path/" + piece
++
++    @staticmethod
++    def expand(path, rpath):
++        if rpath.startswith("@loader_path"):
++            return os.path.dirname(path) + rpath[len("@loader_path"):]
++        if rpath.startswith("@"):
++            return None                    # @executable_path: depends on the process
++        return rpath
++
++    def configure_file(self, path):
++        info = MachOInfo(path)
++
++        new_rpaths = []
++        for rp in info.rpaths:
++            for piece in rp.split(":"):
++                if not piece:
++                    continue
++                converted = self.convert(path, piece)
++                if converted not in new_rpaths:
++                    new_rpaths.append(converted)
++
++        dirs = [self.expand(path, rp) for rp in new_rpaths]
++        exe_relative = any(d is None for d in dirs)
++        dirs = [d for d in dirs if d]
++        for name in info.rpath_dependencies():
++            if exe_relative or any(os.path.exists(os.path.join(d, name)) for d in dirs):
++                continue
++            target = self.find_dir(name)
++            if target is None:
++                self.unresolved.append((path, name))
++                continue
++            rp = loader_rpath(path, target)
++            if rp not in new_rpaths:
++                new_rpaths.append(rp)
++                dirs.append(self.expand(path, rp))
++
++        if new_rpaths == info.rpaths:
++            return
++        logging.debug("%s: %s -> %s", path, info.rpaths, new_rpaths)
++        if self.dry_run:
++            logging.info("%s: %s -> %s", path, info.rpaths, new_rpaths)
++            self.nb_modified += 1
++            return
++
++        # 1. remove every old entry (once per occurrence: a duplicated rpath
++        #    is deleted by successive calls), 2. add the new ones
++        calls = []
++        remaining = list(info.rpaths)
++        while remaining:
++            batch = []
++            for rp in list(remaining):
++                if rp not in batch:
++                    batch.append(rp)
++                    remaining.remove(rp)
++            calls.append([a for rp in batch for a in ("-delete_rpath", rp)])
++        calls.append([a for rp in new_rpaths for a in ("-add_rpath", rp)])
++        for args in calls:
++            if not args:
++                continue
++            res = run(["install_name_tool"] + args + [path])
++            if res.returncode != 0:
++                err = [l for l in res.stderr.splitlines()
++                       if "invalidate the code signature" not in l]
++                if any("do not fit" in l for l in err):
++                    raise RuntimeError("%s: not enough header space, link it with "
++                                       "-Wl,-headerpad_max_install_names" % path)
++                raise RuntimeError("%s: install_name_tool failed: %s"
++                                   % (path, "\n".join(err) or res.returncode))
++        if run(["codesign", "-v", path]).returncode != 0:
++            run(["codesign", "-f", "-s", "-", path])
++        self.nb_modified += 1
++
++    def configure(self, directories):
++        files = []
++        for directory in directories:
++            if not os.path.isdir(directory):
++                logging.warning("Directory %s does not exist.", directory)
++                continue
++            for root, _dirs, names in os.walk(directory):
++                for name in names:
++                    p = os.path.join(root, name)
++                    if not os.path.islink(p) and macho_filetype(p) in LINKABLE_FILETYPES:
++                        files.append(p)
++        for p in sorted(set(files)):
++            self.configure_file(p)
++        logging.info("Summary: %d Mach-O files, %d modified.", len(set(files)), self.nb_modified)
++        for p, name in self.unresolved:
++            logging.warning("%s: @rpath/%s not found under %s", p, name,
++                            ", ".join([self.search_root or ""] + self.search_dirs))
++
++
++def main(argv=None):
++    parser = argparse.ArgumentParser(
++        description="Relative rpaths (@loader_path) for the Mach-O files of a SALOME module")
++    parser.add_argument("--prefix", help="install prefix of the module "
++                        "(its parent is the default search root)")
++    parser.add_argument("--search-root", help="directory whose */lib and */*/lib subdirectories "
++                        "provide the @rpath dependencies (default: parent of --prefix)")
++    parser.add_argument("--search-dir", action="append", default=[],
++                        help="additional directory providing @rpath dependencies "
++                        "(may be repeated; SALOME_RPATH_SEARCH_DIRS is also read, "
++                        "colon-separated)")
++    parser.add_argument("--dry-run", action="store_true", help="only print the changes")
++    parser.add_argument("-v", "--verbose", action="store_true")
++    parser.add_argument("directories", nargs="+",
++                        help="directories to process (';' separated lists accepted)")
++    args = parser.parse_args(argv)
++
++    logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,
++                        format="configure_rpath_macos: %(levelname)s: %(message)s",
++                        stream=sys.stdout)
++
++    directories = []
++    for d in args.directories:
++        directories += [os.path.normpath(x) for x in d.replace(";", " ").split() if x]
++    search_root = args.search_root
++    if not search_root and args.prefix:
++        search_root = os.path.dirname(os.path.realpath(args.prefix))
++    search_dirs = list(args.search_dir)
++    search_dirs += [d for d in os.environ.get("SALOME_RPATH_SEARCH_DIRS", "").split(":") if d]
++
++    manager = MacOSRPathManager(search_root, search_dirs, args.dry_run)
++    try:
++        manager.configure(directories)
++    except RuntimeError as e:
++        logging.error(e)
++        return 1
++    return 0
++
++
++if __name__ == "__main__":
++    sys.exit(main())
+diff --git a/cmake/configure_rpath_relative.py b/cmake/configure_rpath_relative.py
+index a38c609..c49747a 100644
+--- a/cmake/configure_rpath_relative.py
++++ b/cmake/configure_rpath_relative.py
+@@ -44,9 +44,13 @@ import re
+ from typing import List, Set
+ from abc import ABC, abstractmethod
+ 
++IS_MACOS = sys.platform == 'darwin'
++
+ SYSTEM_PATH_REGEX = re.compile(
+     r'^(/lib|/usr|/lib64|/bin|/sbin|/usr/sbin|/usr/local/lib|/usr/local/bin)')
+ 
++ORIGIN_KEYWORD = '@loader_path' if IS_MACOS else '$ORIGIN'
++
+ class PathConversionStrategy(ABC):
+     """
+     Abstract base class for path conversion strategies.
+@@ -66,9 +70,9 @@ class PathConversionStrategy(ABC):
+ 
+     def relative_path_to_origin(self, path: str) -> str:
+         """
+-        Make the given relative path using the $ORIGIN keyword.
++        Make the given relative path using the $ORIGIN (ELF) or @loader_path (Mach-O) keyword.
+         """
+-        return os.path.join('$ORIGIN', path)
++        return os.path.join(ORIGIN_KEYWORD, path)
+ 
+ class SystemPathConversionStrategy(PathConversionStrategy):
+     """
+@@ -80,7 +84,7 @@ class SystemPathConversionStrategy(PathConversionStrategy):
+ 
+ class OriginPathConversionStrategy(PathConversionStrategy):
+     """
+-    Strategy for paths starting with $ORIGIN.
++    Strategy for paths starting with $ORIGIN, or with @loader_path, @executable_path or @rpath on macOS.
+     """
+     def convert(self, path: str, binary_dir: str) -> str:
+         logging.debug("Returning origin path %s as is", path)
+@@ -129,7 +133,7 @@ class PathConverter:
+         """
+         if self.is_system_path(path):
+             return self.strategies['system']
+-        elif path.startswith('$ORIGIN'):
++        elif path.startswith('$ORIGIN') or (IS_MACOS and path.startswith('@')):
+             return self.strategies['origin']
+         elif os.path.isabs(path):
+             return self.strategies['absolute']
+@@ -180,7 +184,7 @@ class RPathManager:
+         shared_libs = []
+         for root, _, files in os.walk(directory):
+             for file in files:
+-                if file.endswith('.so') or '.so.' in file:
++                if file.endswith('.so') or '.so.' in file or (IS_MACOS and file.endswith('.dylib')):
+                     shared_libs.append(os.path.join(root, file))
+         return shared_libs
+     
+@@ -190,7 +194,9 @@ class RPathManager:
+             out,_ = p.communicate()
+             if p.returncode != 0:
+                 return False
+-            return "ELF" == out.decode()[:3] and "executable" in out.decode().lower()
++            out = out.decode()
++            return (out.startswith("ELF") or out.startswith("Mach-O")) and "executable" in out.lower()
++
+ 
+         ret = []
+         for root, _, files in os.walk(directory):
+@@ -202,7 +208,9 @@ class RPathManager:
+ 
+     def read_rpath(self, lib_path: str) -> str:
+         """
+-        Read RPATH or RUNPATH from the ELF header using the readelf command.
++        Read RPATH or RUNPATH from the ELF header using the readelf command, or
++        the LC_RPATH load commands of a Mach-O binary using the otool command.
++
+ 
+         Args:
+             lib_path (str): The path to the shared library.
+@@ -210,6 +218,8 @@ class RPathManager:
+         Returns:
+             str: The RPATH or RUNPATH value, or an empty string if not found.
+         """
++        if IS_MACOS:
++            return self.read_rpath_macho(lib_path)
+         try:
+             result = subprocess.run(
+                 ['readelf', '-d', lib_path], capture_output=True, text=True, check=True)
+@@ -221,6 +231,56 @@ class RPathManager:
+             logging.error("Error reading %s: %s", lib_path, e)
+         return ""
+ 
++    def read_rpath_macho(self, lib_path: str) -> str:
++        """
++        Read the LC_RPATH entries of a Mach-O binary using the otool command.
++
++        Args:
++            lib_path (str): The path to the binary.
++
++        Returns:
++            str: The colon-separated LC_RPATH entries, or an empty string if not found.
++        """
++        try:
++            result = subprocess.run(
++                ['otool', '-l', lib_path], capture_output=True, text=True, check=True)
++        except subprocess.CalledProcessError as e:
++            logging.error("Error reading %s: %s", lib_path, e)
++            return ""
++
++        rpaths = []
++        in_rpath_cmd = False
++        for line in result.stdout.splitlines():
++            line = line.strip()
++            if line.startswith('cmd '):
++                in_rpath_cmd = line == 'cmd LC_RPATH'
++            elif in_rpath_cmd and line.startswith('path '):
++                # Line format: "path <rpath> (offset <n>)"
++                rpaths.append(line[len('path '):].rsplit(' (offset', 1)[0])
++                in_rpath_cmd = False
++        return ':'.join(rpaths)
++
++    def set_rpath_macho(self, lib: str, rpath_old: str, rpath_new: Set[str]):
++        """
++        Replace the LC_RPATH entries of a Mach-O binary using install_name_tool,
++        then re-sign it: on Apple Silicon a binary with an invalid signature is killed at load time.
++
++        Args:
++            lib (str): The path to the binary.
++            rpath_old (str): The old colon-separated RPATH string.
++            rpath_new (Set[str]): The new RPATH entries.
++        """
++        old_entries = rpath_old.split(':')
++        cmd = ['install_name_tool']
++        for path in old_entries:
++            if path not in rpath_new:
++                cmd += ['-delete_rpath', path]
++        for path in rpath_new:
++            if path not in old_entries:
++                cmd += ['-add_rpath', path]
++        subprocess.run(cmd + [lib], check=True)
++        subprocess.run(['codesign', '--force', '--sign', '-', lib], check=True)
++
+     def check_rpath_size(self, lib: str, rpath_old: str, rpath_new_str: str):
+         """
+         Check the size of the new RPATH and compare it with the old RPATH size.
+@@ -243,7 +303,8 @@ class RPathManager:
+             logging.debug("New RPATH for %s is bigger than the old one.", lib)
+             self.count_bigger_rpath += 1
+ 
+-        if rpath_new_size > self.max_rpath_size:
++        # Mach-O LC_RPATH entries are separate load commands, not a fixed-size ELF string
++        if not IS_MACOS and rpath_new_size > self.max_rpath_size:
+             logging.error(
+                 "New RPATH size for %s (%d bytes) exceeds the maximum allowed size (%d bytes).",
+                 lib, rpath_new_size, self.max_rpath_size
+@@ -282,6 +343,9 @@ class RPathManager:
+ 
+         # Set new RPATH
+         try:
++            if IS_MACOS:
++                self.set_rpath_macho(lib, rpath_old, rpath_new)
++                return
+             #subprocess.run(['patchelf', '--set-rpath', rpath_new_str, lib], check=True)
+             subprocess.run(['chrpath', '-r', rpath_new_str, lib], check=True)
+         except subprocess.CalledProcessError as e:

@@ -13,6 +13,10 @@ CMAKE_OPTIONS+=" -DPython_ROOT_DIR=${PYTHON_ROOT_DIR}"
 CMAKE_OPTIONS+=" -DPython_EXECUTABLE=${PYTHONBIN}"
 CMAKE_OPTIONS+=" -DCMAKE_INSTALL_PREFIX=${PRODUCT_INSTALL}"
 
+if [ $DIST_NAME = "macOS" ]; then
+    CMAKE_OPTIONS+=" $SAT_CMAKE_OPTIONS"
+fi
+
 if [ ! -d $SOURCE_DIR/solverlabGUI ]; then
     if [ $VERSION == "V9_6_0" ]; then
         # GUI was ported after 9.6.0
@@ -94,10 +98,20 @@ fi
 
 echo
 echo "*** env_SOLVERLAB.sh deps path"
+if [ "$DIST_NAME" = "macOS" ]; then
+    # BSD sed: suffix after -i, text of "a" on its own line
+    if [ "$SAT_openmpi_IS_NATIVE" != "1" ]; then
+        sed -i '' -e '/export MPI_ROOT_DIR=.*/a\
+export OPAL_PREFIX=${MPI_ROOT_DIR}
+' $PRODUCT_INSTALL/env_SOLVERLAB.sh
+    fi
+    sed -i '' -e "s|${PRODUCT_INSTALL%/*}|\${ROOT_DIR}|g" $PRODUCT_INSTALL/env_SOLVERLAB.sh
+else
 if [ "$SAT_openmpi_IS_NATIVE" != "1" ]; then
     sed -i '/export MPI_ROOT_DIR=.*/a export OPAL_PREFIX=${MPI_ROOT_DIR}' $PRODUCT_INSTALL/env_SOLVERLAB.sh
 fi
 sed -i "s|${PRODUCT_INSTALL%/*}|\$\{ROOT\_DIR\}|g" $PRODUCT_INSTALL/env_SOLVERLAB.sh
+fi
 
 echo
 echo "*** make doc install"

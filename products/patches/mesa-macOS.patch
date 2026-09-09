@@ -1,0 +1,150 @@
+diff -Naur mesa_old/src/gallium/auxiliary/util/u_debug_symbol.c mesa_new/src/gallium/auxiliary/util/u_debug_symbol.c
+--- mesa_old/src/gallium/auxiliary/util/u_debug_symbol.c
++++ mesa_new/src/gallium/auxiliary/util/u_debug_symbol.c
+@@ -270,13 +270,15 @@
+    debug_printf("\t%s\n", buf);
+ }
+ 
+-#ifdef __GNUC__
++#if defined(__GNUC__) && defined(__GLIBC__)
+ #  include <features.h>
+ #  if __GNUC_PREREQ(10,0)
+    extern struct util_hash_table* symbols_hash;
+ # else
+   struct util_hash_table* symbols_hash;
+ # endif
++#else
++   struct util_hash_table* symbols_hash;
+ #endif
+ static mtx_t symbols_mutex = _MTX_INITIALIZER_NP;
+ 
+diff -Naur mesa_old/src/mesa/main/shaderapi.c mesa_new/src/mesa/main/shaderapi.c
+--- mesa_old/src/mesa/main/shaderapi.c
++++ mesa_new/src/mesa/main/shaderapi.c
+@@ -1444,7 +1444,7 @@
+ _mesa_AttachObjectARB_no_error(GLhandleARB program, GLhandleARB shader)
+ {
+    GET_CURRENT_CONTEXT(ctx);
+-   attach_shader_no_error(ctx, program, shader);
++   attach_shader_no_error(ctx, (GLuint)program, (GLuint)shader);
+ }
+ 
+ 
+@@ -1452,7 +1452,7 @@
+ _mesa_AttachObjectARB(GLhandleARB program, GLhandleARB shader)
+ {
+    GET_CURRENT_CONTEXT(ctx);
+-   attach_shader_err(ctx, program, shader, "glAttachObjectARB");
++   attach_shader_err(ctx, (GLuint)program, (GLuint)shader, "glAttachObjectARB");
+ }
+ 
+ 
+@@ -1507,7 +1507,7 @@
+ _mesa_CreateShaderObjectARB_no_error(GLenum type)
+ {
+    GET_CURRENT_CONTEXT(ctx);
+-   return create_shader(ctx, type);
++   return (GLhandleARB)create_shader(ctx, type);
+ }
+ 
+ 
+@@ -1515,7 +1515,7 @@
+ _mesa_CreateShaderObjectARB(GLenum type)
+ {
+    GET_CURRENT_CONTEXT(ctx);
+-   return create_shader_err(ctx, type, "glCreateShaderObjectARB");
++   return (GLhandleARB)create_shader_err(ctx, type, "glCreateShaderObjectARB");
+ }
+ 
+ 
+@@ -1533,7 +1533,7 @@
+ _mesa_CreateProgramObjectARB(void)
+ {
+    GET_CURRENT_CONTEXT(ctx);
+-   return create_shader_program(ctx);
++   return (GLhandleARB)create_shader_program(ctx);
+ }
+ 
+ 
+@@ -1548,11 +1548,11 @@
+    if (obj) {
+       GET_CURRENT_CONTEXT(ctx);
+       FLUSH_VERTICES(ctx, 0);
+-      if (is_program(ctx, obj)) {
+-         delete_shader_program(ctx, obj);
++      if (is_program(ctx, (GLuint)obj)) {
++         delete_shader_program(ctx, (GLuint)obj);
+       }
+-      else if (is_shader(ctx, obj)) {
+-         delete_shader(ctx, obj);
++      else if (is_shader(ctx, (GLuint)obj)) {
++         delete_shader(ctx, (GLuint)obj);
+       }
+       else {
+          /* error? */
+@@ -1587,7 +1587,7 @@
+ _mesa_DetachObjectARB_no_error(GLhandleARB program, GLhandleARB shader)
+ {
+    GET_CURRENT_CONTEXT(ctx);
+-   detach_shader_no_error(ctx, program, shader);
++   detach_shader_no_error(ctx, (GLuint)program, (GLuint)shader);
+ }
+ 
+ 
+@@ -1595,7 +1595,7 @@
+ _mesa_DetachObjectARB(GLhandleARB program, GLhandleARB shader)
+ {
+    GET_CURRENT_CONTEXT(ctx);
+-   detach_shader_error(ctx, program, shader);
++   detach_shader_error(ctx, (GLuint)program, (GLuint)shader);
+ }
+ 
+ 
+@@ -1638,11 +1638,11 @@
+                     GLcharARB * infoLog)
+ {
+    GET_CURRENT_CONTEXT(ctx);
+-   if (is_program(ctx, object)) {
+-      get_program_info_log(ctx, object, maxLength, length, infoLog);
++   if (is_program(ctx, (GLuint)object)) {
++      get_program_info_log(ctx, (GLuint)object, maxLength, length, infoLog);
+    }
+-   else if (is_shader(ctx, object)) {
+-      get_shader_info_log(ctx, object, maxLength, length, infoLog);
++   else if (is_shader(ctx, (GLuint)object)) {
++      get_shader_info_log(ctx, (GLuint)object, maxLength, length, infoLog);
+    }
+    else {
+       _mesa_error(ctx, GL_INVALID_OPERATION, "glGetInfoLogARB");
+@@ -1655,20 +1655,20 @@
+ {
+    GET_CURRENT_CONTEXT(ctx);
+    /* Implement in terms of GetProgramiv, GetShaderiv */
+-   if (is_program(ctx, object)) {
++   if (is_program(ctx, (GLuint)object)) {
+       if (pname == GL_OBJECT_TYPE_ARB) {
+ 	 *params = GL_PROGRAM_OBJECT_ARB;
+       }
+       else {
+-	 get_programiv(ctx, object, pname, params);
++	 get_programiv(ctx, (GLuint)object, pname, params);
+       }
+    }
+-   else if (is_shader(ctx, object)) {
++   else if (is_shader(ctx, (GLuint)object)) {
+       if (pname == GL_OBJECT_TYPE_ARB) {
+ 	 *params = GL_SHADER_OBJECT_ARB;
+       }
+       else {
+-	 get_shaderiv(ctx, object, pname, params);
++	 get_shaderiv(ctx, (GLuint)object, pname, params);
+       }
+    }
+    else {
+@@ -1734,7 +1734,7 @@
+ _mesa_GetHandleARB(GLenum pname)
+ {
+    GET_CURRENT_CONTEXT(ctx);
+-   return get_handle(ctx, pname);
++   return (GLhandleARB)get_handle(ctx, pname);
+ }

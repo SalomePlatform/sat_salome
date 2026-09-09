@@ -1,0 +1,1011 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 9a0913cc..783d6801 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -250,6 +250,10 @@ IF(WIN32)
+   SET (SALOME_SMESH_DISABLE_MG_ADAPT ON)
+   SET (SALOME_SMESH_DISABLE_HOMARD_ADAPT ON)
+ ENDIF()
++IF(APPLE)
++  # MeshGems (mg-adapt) is not distributed for macOS
++  SET (SALOME_SMESH_DISABLE_MG_ADAPT ON)
++ENDIF()
+ IF(SALOME_SMESH_DISABLE_MG_ADAPT)
+   ADD_DEFINITIONS(-DDISABLE_MG_ADAPT)
+ ENDIF()
+diff --git a/bin/smesh_setenv.py b/bin/smesh_setenv.py
+index 559a2356..21264e3b 100644
+--- a/bin/smesh_setenv.py
++++ b/bin/smesh_setenv.py
+@@ -66,6 +66,9 @@ def set_env(args):
+                     add_path(osp.join(plugin_root, 'bin', salome_subdir), 'PATH')
+                     add_path(osp.join(plugin_root, get_lib_dir(), salome_subdir), 'PATH' \
+                                  if sys.platform == 'win32' else 'LD_LIBRARY_PATH')
++                    if sys.platform == 'darwin':
++                        # macOS: dyld reads DYLD_LIBRARY_PATH, not LD_LIBRARY_PATH
++                        add_path(osp.join(plugin_root, get_lib_dir(), salome_subdir), 'DYLD_LIBRARY_PATH')
+                     add_path(osp.join(plugin_root, 'bin', salome_subdir), 'PYTHONPATH')
+                     add_path(osp.join(plugin_root, get_lib_dir(), salome_subdir), 'PYTHONPATH')
+                     add_path(osp.join(plugin_root, get_lib_dir(), py_version, 'site-packages',
+diff --git a/src/DriverGMF/DriverGMF.cxx b/src/DriverGMF/DriverGMF.cxx
+index bec234d1..e4e3cc54 100644
+--- a/src/DriverGMF/DriverGMF.cxx
++++ b/src/DriverGMF/DriverGMF.cxx
+@@ -23,6 +23,10 @@
+ // Created   : Thu Nov 15 16:45:58 2012
+ // Author    : Edward AGAPOV (eap)
+ 
++#if defined(__APPLE__) && defined(__arm64__)
++#include <mach/arm/thread_status.h>
++#endif
++
+ #include "DriverGMF.hxx"
+ 
+ #include <boost/filesystem.hpp>
+@@ -55,7 +59,13 @@ namespace DriverGMF
+ 
+   bool isExtensionCorrect( const std::string& fileName )
+   {
++#if defined(__APPLE__)
++    // boost::filesystem::extension() is not available in recent Boost
++    std::string ext  = boost::filesystem::path(fileName).extension().string();
++#else
+     std::string ext  = boost::filesystem::extension(fileName);
++#endif
++
+     switch ( ext.size() ) {
+     case 5: return ( ext == ".mesh" || ext == ".solb" );
+     case 6: return ( ext == ".meshb" );
+diff --git a/src/SMDS/SMDS_ElementFactory.cxx b/src/SMDS/SMDS_ElementFactory.cxx
+index 3a03cc53..d527749b 100644
+--- a/src/SMDS/SMDS_ElementFactory.cxx
++++ b/src/SMDS/SMDS_ElementFactory.cxx
+@@ -525,6 +525,16 @@ void SMDS_NodeFactory::SetShapeDim( int shapeID, int dim )
+  */
+ //================================================================================
+ 
++#if defined(__APPLE__)
++// SMDS_ElementChunk::Element() and Index() walk the arrays of SMDS_MeshNode and
++// SMDS_MeshCell through a SMDS_MeshElement*: this only works if the derived
++// classes add no data member. Fail at compile time if that ever changes.
++static_assert( sizeof( SMDS_MeshNode ) == sizeof( SMDS_MeshElement ),
++               "SMDS_MeshNode must have the size of SMDS_MeshElement (see SMDS_ElementChunk)" );
++static_assert( sizeof( SMDS_MeshCell ) == sizeof( SMDS_MeshElement ),
++               "SMDS_MeshCell must have the size of SMDS_MeshElement (see SMDS_ElementChunk)" );
++#endif
++
+ SMDS_ElementChunk::SMDS_ElementChunk( SMDS_ElementFactory* factory, smIdType id0 ):
+   myFactory( factory ),
+   my1stID( id0 )//,
+@@ -532,6 +542,9 @@ SMDS_ElementChunk::SMDS_ElementChunk( SMDS_ElementFactory* factory, smIdType id0
+   // myMinSubID( std::numeric_limits<int>::max() ),
+   // myMaxSubID( 0 )
+ {
++#if defined(__APPLE__)
++  myElements = 0; // a chunk without factory must not hold a garbage pointer
++#endif
+   if ( !myFactory )
+     return;
+   if ( myFactory->myIsNodal )
+@@ -553,7 +566,21 @@ SMDS_ElementChunk::SMDS_ElementChunk( SMDS_ElementFactory* factory, smIdType id0
+ 
+ SMDS_ElementChunk::~SMDS_ElementChunk()
+ {
++#if defined(__APPLE__)
++  // Delete the array with its real element type: deleting an array of
++  // SMDS_MeshNode/SMDS_MeshCell through a SMDS_MeshElement* is undefined
++  // behaviour. As SMDS_MeshElement is abstract, clang concludes that the
++  // destructor loop is unreachable: on Linux it is silently dropped, on macOS
++  // arm64 unreachable code is a trap (brk #1) => crash in SMESH_Mesh::Clear().
++  if ( !myFactory )
++    return;
++  if ( myFactory->myIsNodal )
++    delete [] static_cast< SMDS_MeshNode* >( myElements );
++  else
++    delete [] static_cast< SMDS_MeshCell* >( myElements );
++#else
+   delete [] myElements;
++#endif
+   myFactory->myChunksWithUnused.erase( this );
+ }
+ 
+diff --git a/src/SMDS/SMDS_StdIterator.hxx b/src/SMDS/SMDS_StdIterator.hxx
+index b07e725a..3556dec4 100644
+--- a/src/SMDS/SMDS_StdIterator.hxx
++++ b/src/SMDS/SMDS_StdIterator.hxx
+@@ -25,6 +25,11 @@
+ #ifndef __SMDS_StdIterator_HXX__
+ #define __SMDS_StdIterator_HXX__
+ 
++#if defined(__APPLE__)
++#include <cstddef>    // std::ptrdiff_t
++#include <iterator>   // std::input_iterator_tag
++#endif
++
+ 
+ ///////////////////////////////////////////////////////////////////////////////
+ /*!
+@@ -34,8 +39,22 @@
+ ///////////////////////////////////////////////////////////////////////////////
+ 
+ template<typename VALUE, class PtrSMDSIterator, class EqualVALUE = std::equal_to<VALUE> >
++#if defined(__APPLE__)
++class SMDS_StdIterator // std::iterator is deprecated since C++17 (libc++ warnings)
++#else
+ class SMDS_StdIterator : public std::iterator< std::input_iterator_tag, VALUE >
++#endif
+ {
++#if defined(__APPLE__)
++public:
++  // the types std::iterator< std::input_iterator_tag, VALUE > would define
++  typedef std::input_iterator_tag iterator_category;
++  typedef VALUE                   value_type;
++  typedef std::ptrdiff_t          difference_type;
++  typedef VALUE*                  pointer;
++  typedef VALUE&                  reference;
++private:
++#endif
+   VALUE           _value;
+   PtrSMDSIterator _piterator;
+   EqualVALUE      _EqualVALUE;
+diff --git a/src/SMESH/MG_ADAPT.cxx b/src/SMESH/MG_ADAPT.cxx
+index 6f4c650f..43166ab0 100644
+--- a/src/SMESH/MG_ADAPT.cxx
++++ b/src/SMESH/MG_ADAPT.cxx
+@@ -1064,6 +1064,9 @@ std::string MgAdapt::getCommandToRun()
+ #elif !defined(__APPLE__)
+ #include <sys/sysinfo.h>
+ #endif
++#if defined(__APPLE__)
++#include "SMESH_AppleUtils.hxx"
++#endif
+ 
+ double MgAdapt::defaultMaximumMemory()
+ {
+@@ -1085,6 +1088,11 @@ double MgAdapt::defaultMaximumMemory()
+     long ramMB = si.totalram * si.mem_unit / 1024 / 1024;
+     return ( 0.7 * double( ramMB ));
+   }
++#endif
++#if defined(__APPLE__)
++  const int64_t totalRAM = SMESHUtils::AppleTotalRAM();
++  if ( totalRAM > 0 )
++    return ( 0.7 * double( totalRAM / 1024 / 1024 ));
+ #endif
+   return 1024;
+ }
+diff --git a/src/SMESH/SMESH_Gen.cxx b/src/SMESH/SMESH_Gen.cxx
+index 24de572e..772b3540 100644
+--- a/src/SMESH/SMESH_Gen.cxx
++++ b/src/SMESH/SMESH_Gen.cxx
+@@ -311,6 +311,16 @@ void SMESH_Gen::send_mesh(SMESH_Mesh& aMesh, std::string file_name)
+   fs::path("send_files.py");
+ 
+   std::string s_program="python3";
++#if defined(__APPLE__)
++  // macOS: if SALOME's Python is not first in PATH, "python3" is /usr/bin/python3,
++  // which is protected by SIP (DYLD_* removed) and does not know SALOME modules
++  if ( const char* pyRoot = std::getenv("PYTHON_ROOT_DIR") )
++  {
++    fs::path py = fs::path( pyRoot ) / fs::path("bin") / fs::path("python3");
++    if ( fs::exists( py ))
++      s_program = py.string();
++  }
++#endif
+   std::list<std::string> params;
+   params.push_back(send_files.string());
+   params.push_back(file_name);
+diff --git a/src/SMESH/SMESH_Homard.cxx b/src/SMESH/SMESH_Homard.cxx
+index 4050cc34..29d7b9e6 100644
+--- a/src/SMESH/SMESH_Homard.cxx
++++ b/src/SMESH/SMESH_Homard.cxx
+@@ -24,6 +24,10 @@
+ #include <Utils_SALOME_Exception.hxx>
+ #include <utilities.h>
+ 
++#if defined(__APPLE__)
++#include "SMESH_AppleUtils.hxx"
++#endif
++
+ #include <iostream>
+ #include <sstream>
+ #include <cstdlib>
+@@ -477,7 +481,13 @@ HomardDriver::HomardDriver(const std::string siter, const std::string siterp1):
+   dir += "/bin/salome";
+   MESSAGE("dir ="<<dir);
+   // L'executable HOMARD
++#if defined(__APPLE__)
++  // bin/salome/homard is the HOMARD stubs package on macOS (case-insensitive
++  // file system): the executable is installed as homard.exe
++  std::string executable = "homard.exe";
++#else
+   std::string executable = "homard";
++#endif
+   MESSAGE("executable ="<<executable);
+   // Memorisation du nom complet de l'executable HOMARD
+   _HOMARD_Exec = dir + "/" + executable ;
+@@ -1033,6 +1043,10 @@ int HomardDriver::ExecuteHomard()
+   {
+     commande = _HOMARD_Exec.c_str() ;
+     if ( _NomFichierDonn != "" ) { commande += " < " + _NomFichierDonn ; }
++#if defined(__APPLE__)
++    // system() runs /bin/sh, which loses DYLD_LIBRARY_PATH (SIP): set it again for HOMARD
++    commande = SMESHUtils::DyldEnvPrefix() + commande ;
++#endif
+     codret = system(commande.c_str());
+     if ( codret != 0) { MESSAGE ( "Erreur en executant HOMARD : " << codret ); };
+     _NomFichierDonn = "" ;
+diff --git a/src/SMESH/SMESH_Mesh.cxx b/src/SMESH/SMESH_Mesh.cxx
+index 19a70c25..23186a7e 100644
+--- a/src/SMESH/SMESH_Mesh.cxx
++++ b/src/SMESH/SMESH_Mesh.cxx
+@@ -227,6 +227,12 @@ SMESH_Mesh::~SMESH_Mesh()
+   _callUp = 0;
+ 
+   if ( _meshDS ) {
++#if defined(__APPLE__)
++    // macOS: delete _meshDS synchronously. A detached thread may still be
++    // running when the process exits (static destructors, unloaded plugins)
++    // and it gets the 512 KB default stack of macOS.
++    deleteMeshDS( _meshDS );
++#else
+     // delete _meshDS, in a thread in order not to block closing a study with large meshes
+ #ifndef WIN32
+     boost::thread aThread(boost::bind( & deleteMeshDS, _meshDS ));
+@@ -234,6 +240,7 @@ SMESH_Mesh::~SMESH_Mesh()
+     pthread_t thread;
+     int result=pthread_create(&thread, NULL, deleteMeshDS, (void*)_meshDS);
+ #endif
++#endif // __APPLE__
+   }
+ }
+ 
+diff --git a/src/SMESH/SMESH_ParallelMesh.hxx b/src/SMESH/SMESH_ParallelMesh.hxx
+index 4eb93b79..7586a73f 100644
+--- a/src/SMESH/SMESH_ParallelMesh.hxx
++++ b/src/SMESH/SMESH_ParallelMesh.hxx
+@@ -33,6 +33,49 @@
+ #include <boost/asio.hpp>
+ #endif
+ 
++#if defined(__APPLE__)
++#include "SMESH_AppleUtils.hxx"
++#include <vector>
++
++//================================================================================
++/*!
++ * \brief macOS replacement of boost::asio::thread_pool whose threads get a
++ *        Linux-like stack (boost::asio::thread_pool uses the 512 KB default
++ *        stack of macOS, too small for the meshing algorithms).
++ *        Used like boost::asio::thread_pool: boost::asio::post( pool, task ), join().
++ */
++//================================================================================
++
++class SMESH_AppleThreadPool : public boost::asio::io_context
++{
++ public:
++  explicit SMESH_AppleThreadPool( int nbThreads )
++    : _work( boost::asio::make_work_guard( *this ))
++  {
++    if ( nbThreads < 1 )
++      nbThreads = 1;
++    _threads.reserve( nbThreads );
++    for ( int i = 0; i < nbThreads; ++i )
++      _threads.emplace_back( [this]() { this->run(); } );
++  }
++  ~SMESH_AppleThreadPool()
++  {
++    stop(); // like ~thread_pool(): unfinished tasks are abandoned
++    join();
++  }
++  //! wait for all posted tasks to be done (like boost::asio::thread_pool::join())
++  void join()
++  {
++    _work.reset();
++    for ( SMESHUtils::AppleThread& t : _threads )
++      t.join();
++  }
++ private:
++  boost::asio::executor_work_guard< boost::asio::io_context::executor_type > _work;
++  std::vector< SMESHUtils::AppleThread >                                     _threads;
++};
++#endif
++
+ #include "SMESH_Gen.hxx"
+ #include "SMESH_subMesh.hxx"
+ #ifdef WIN32
+@@ -60,6 +103,11 @@ class SMESH_EXPORT SMESH_ParallelMesh: public SMESH_Mesh
+   #endif
+ 
+   // Thread Pool
++#if defined(__APPLE__)
++  void InitPoolThreads() {_pool = new SMESH_AppleThreadPool(GetPoolNbThreads());};
++  SMESH_AppleThreadPool* GetPool() {return _pool;};
++  void DeletePoolThreads() {delete _pool;};
++#else
+ #ifndef WIN32
+   void InitPoolThreads() {_pool = new boost::asio::thread_pool(GetPoolNbThreads());};
+   boost::asio::thread_pool* GetPool() {return _pool;};
+@@ -69,6 +117,7 @@ class SMESH_EXPORT SMESH_ParallelMesh: public SMESH_Mesh
+   void* GetPool() {return NULL;};
+   void DeletePoolThreads(){};
+ #endif
++#endif // __APPLE__
+ 
+   int GetPoolNbThreads();
+ 
+@@ -135,7 +184,11 @@ class SMESH_EXPORT SMESH_ParallelMesh: public SMESH_Mesh
+ #ifndef WIN32
+   boost::mutex _my_lock;
+   // thread pool for computation
++#if defined(__APPLE__)
++  SMESH_AppleThreadPool *        _pool = nullptr;
++#else
+   boost::asio::thread_pool *     _pool = nullptr;
++#endif
+ #endif
+   boost::filesystem::path tmp_folder;
+   int _method = ParallelismMethod::MultiThread;
+diff --git a/src/SMESHGUI/CMakeLists.txt b/src/SMESHGUI/CMakeLists.txt
+index 07789430..b942d2d3 100644
+--- a/src/SMESHGUI/CMakeLists.txt
++++ b/src/SMESHGUI/CMakeLists.txt
+@@ -72,6 +72,8 @@ SET(_link_LIBRARIES
+   ${GEOM_GEOMBase}
+   ${GEOM_GEOMFiltersSelection}
+   ${GEOM_GEOMObject}
++  ${QWT_LIBRARY}
++  ${MEDFILE_C_LIBRARIES}
+   SMESHFiltersSelection
+   SMDS
+   SMESHControls
+diff --git a/src/SMESHGUI/SMESHGUI.cxx b/src/SMESHGUI/SMESHGUI.cxx
+index 8416165d..c694969b 100644
+--- a/src/SMESHGUI/SMESHGUI.cxx
++++ b/src/SMESHGUI/SMESHGUI.cxx
+@@ -22,6 +22,10 @@
+ //  File   : SMESHGUI.cxx
+ //  Author : Nicolas REJNERI, Open CASCADE S.A.S.
+ 
++#if defined(__APPLE__) && defined(__arm64__)
++#include <mach/arm/thread_status.h>
++#endif
++
+ #include <Basics_OCCTVersion.hxx>
+ 
+ #if OCC_VERSION_LARGE < 0x07080000
+diff --git a/src/SMESHGUI/SMESHGUI_ComputeDlg.cxx b/src/SMESHGUI/SMESHGUI_ComputeDlg.cxx
+index e52fd331..1b09d835 100644
+--- a/src/SMESHGUI/SMESHGUI_ComputeDlg.cxx
++++ b/src/SMESHGUI/SMESHGUI_ComputeDlg.cxx
+@@ -105,6 +105,9 @@
+ #if !defined WIN32 && !defined __APPLE__
+ #include <sys/sysinfo.h>
+ #endif
++#if defined(__APPLE__)
++#include "SMESH_AppleUtils.hxx"
++#endif
+ 
+ #define SPACING 6
+ #define MARGIN  11
+@@ -773,6 +776,11 @@ SMESHGUI_ComputeDlg_QThread::SMESHGUI_ComputeDlg_QThread(SMESH::SMESH_Gen_var ge
+   myGen = gen;
+   myMesh = mesh;
+   myMainShape = mainShape;
++#if defined(__APPLE__)
++  // The default stack of a secondary thread is 512 KB on macOS (8 MB on Linux),
++  // too small for the meshing algorithms run by Compute() in embedded mode
++  setStackSize( (uint) SMESHUtils::AppleThreadStackSize() );
++#endif
+ }
+ 
+ void SMESHGUI_ComputeDlg_QThread::run()
+@@ -820,6 +828,10 @@ SMESHGUI_ComputeDlg_QThreadQDialog(QWidget             * parent,
+ #if !defined WIN32 && !defined __APPLE__
+   QLabel * freeRAMName = new QLabel(tr("SMESH_FREERAM"), this );
+   freeRAMLabel = new QLabel("", this );
++#endif
++#if defined(__APPLE__)
++  QLabel * freeRAMName = new QLabel(tr("SMESH_FREERAM"), this );
++  freeRAMLabel = new QLabel("", this );
+ #endif
+   progressBar  = new QProgressBar(this);
+   progressBar->setMinimum( 0 );
+@@ -836,6 +848,10 @@ SMESHGUI_ComputeDlg_QThreadQDialog(QWidget             * parent,
+ #if !defined WIN32 && !defined __APPLE__
+   layout->addWidget(freeRAMName,  row,   0);
+   layout->addWidget(freeRAMLabel, row++, 1);
++#endif
++#if defined(__APPLE__)
++  layout->addWidget(freeRAMName,  row,   0);
++  layout->addWidget(freeRAMLabel, row++, 1);
+ #endif
+   layout->addWidget(progressBar,  row++, 0, 1, 2);
+   layout->addWidget(cancelButton, row++, 0, 1, 2);
+@@ -881,6 +897,13 @@ void SMESHGUI_ComputeDlg_QThreadQDialog::timerEvent(QTimerEvent *event)
+     else
+       freeRAMLabel->setText( tr("SMESH_GIGABYTE").arg
+                              ( si.freeram * si.mem_unit /1024./1024./1024., 0, 'f', 2 ));
++#endif
++#if defined(__APPLE__)
++    const double freeRAM = (double) SMESHUtils::AppleFreeRAM();
++    if ( freeRAM < 0 )
++      freeRAMLabel->setText("");
++    else
++      freeRAMLabel->setText( tr("SMESH_GIGABYTE").arg( freeRAM /1024./1024./1024., 0, 'f', 2 ));
+ #endif
+   }
+   event->accept();
+diff --git a/src/SMESHGUI/SMESHGUI_MeshOp.cxx b/src/SMESHGUI/SMESHGUI_MeshOp.cxx
+index a8bf616b..d7257608 100644
+--- a/src/SMESHGUI/SMESHGUI_MeshOp.cxx
++++ b/src/SMESHGUI/SMESHGUI_MeshOp.cxx
+@@ -22,6 +22,10 @@
+ //  File   : SMESHGUI_MeshOp.cxx
+ //  Author : Sergey LITONIN, Open CASCADE S.A.S.
+ 
++#if defined(__APPLE__) && defined(__arm64__)
++#include <mach/arm/thread_status.h>
++#endif
++
+ // SMESH includes
+ #include "SMESHGUI_MeshOp.h"
+ 
+diff --git a/src/SMESHGUI/SMESHGUI_MgAdaptDlg.cxx b/src/SMESHGUI/SMESHGUI_MgAdaptDlg.cxx
+index f654e64e..5cf4229e 100644
+--- a/src/SMESHGUI/SMESHGUI_MgAdaptDlg.cxx
++++ b/src/SMESHGUI/SMESHGUI_MgAdaptDlg.cxx
+@@ -17,6 +17,10 @@
+ // See http://www.salome-platform.org/ or email : webmaster.salome@opencascade.com
+ //
+ 
++#if defined(__APPLE__) && defined(__arm64__)
++#include <mach/arm/thread_status.h>
++#endif
++
+ #include "SMESHGUI_MgAdaptDlg.h"
+ 
+ #include "MED_Factory.hxx"
+diff --git a/src/SMESHUtils/CMakeLists.txt b/src/SMESHUtils/CMakeLists.txt
+index 6898e679..091137b0 100644
+--- a/src/SMESHUtils/CMakeLists.txt
++++ b/src/SMESHUtils/CMakeLists.txt
+@@ -72,6 +72,11 @@ SET(SMESHUtils_HEADERS
+   SMESH_RegularGridTemplate.hxx
+   )
+ 
++IF(APPLE)
++  # macOS-only helpers (included by the installed SMESH_ParallelMesh.hxx)
++  LIST(APPEND SMESHUtils_HEADERS SMESH_AppleUtils.hxx)
++ENDIF()
++
+ # --- sources ---
+ 
+ # sources / static
+diff --git a/src/SMESHUtils/SMESH_AppleUtils.hxx b/src/SMESHUtils/SMESH_AppleUtils.hxx
+new file mode 100644
+index 00000000..a9fe708b
+--- /dev/null
++++ b/src/SMESHUtils/SMESH_AppleUtils.hxx
+@@ -0,0 +1,200 @@
++// Copyright (C) 2007-2026  CEA, EDF, OPEN CASCADE
++//
++// This library is free software; you can redistribute it and/or
++// modify it under the terms of the GNU Lesser General Public
++// License as published by the Free Software Foundation; either
++// version 2.1 of the License, or (at your option) any later version.
++//
++// This library is distributed in the hope that it will be useful,
++// but WITHOUT ANY WARRANTY; without even the implied warranty of
++// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++// Lesser General Public License for more details.
++//
++// You should have received a copy of the GNU Lesser General Public
++// License along with this library; if not, write to the Free Software
++// Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307 USA
++//
++// See http://www.salome-platform.org/ or email : webmaster.salome@opencascade.com
++//
++// File      : SMESH_AppleUtils.hxx
++// Purpose   : macOS-only helpers (header only). The whole content is compiled
++//             on macOS only: this file is empty on the other platforms.
++//
++#ifndef __SMESH_AppleUtils_HXX__
++#define __SMESH_AppleUtils_HXX__
++
++#if defined(__APPLE__)
++
++#include <pthread.h>
++
++#include <cstdint>
++#include <cstdlib>
++#include <exception>
++#include <functional>
++#include <memory>
++#include <stdexcept>
++#include <string>
++
++// declared here to avoid including <sys/sysctl.h> (it pulls Mach headers)
++extern "C" int sysctlbyname( const char*, void*, size_t*, void*, size_t );
++
++namespace SMESHUtils
++{
++  //================================================================================
++  /*!
++   * \brief Stack size of the secondary threads created by SMESH on macOS.
++   *
++   * The default stack of a secondary thread is 512 KB on macOS, against 8 MB
++   * (ulimit -s) on Linux. Meshing algorithms (recursive OCCT and mesher code)
++   * run in such threads and overflow it (EXC_BAD_ACCESS).
++   * Can be changed with SMESH_THREAD_STACK_SIZE_MB (>= 1).
++   */
++  //================================================================================
++
++  inline size_t AppleThreadStackSize()
++  {
++    size_t sizeMB = 8;
++    if ( const char* env = std::getenv( "SMESH_THREAD_STACK_SIZE_MB" ))
++    {
++      long v = std::strtol( env, nullptr, 10 );
++      if ( v >= 1 )
++        sizeMB = size_t( v );
++    }
++    return sizeMB * 1024 * 1024; // a multiple of the page size (16 KB on arm64)
++  }
++
++  //================================================================================
++  /*!
++   * \brief Minimal std::thread replacement whose stack size can be set
++   *        (std::thread uses the 512 KB default stack of macOS).
++   */
++  //================================================================================
++
++  class AppleThread
++  {
++  public:
++    explicit AppleThread( std::function< void() > func,
++                          size_t                  stackSize = AppleThreadStackSize() )
++    {
++      pthread_attr_t attr;
++      pthread_attr_init( &attr );
++      pthread_attr_setstacksize( &attr, stackSize );
++      std::function< void() >* f = new std::function< void() >( std::move( func ));
++      int err = pthread_create( &_thread, &attr, &AppleThread::run, f );
++      pthread_attr_destroy( &attr );
++      if ( err != 0 )
++      {
++        delete f;
++        throw std::runtime_error( "SMESHUtils::AppleThread: pthread_create() failed" );
++      }
++      _joinable = true;
++    }
++    AppleThread( AppleThread&& other ) noexcept
++      : _thread( other._thread ), _joinable( other._joinable )
++    {
++      other._joinable = false;
++    }
++    AppleThread( const AppleThread& )            = delete;
++    AppleThread& operator=( const AppleThread& ) = delete;
++    AppleThread& operator=( AppleThread&& )      = delete;
++
++    ~AppleThread()
++    {
++      if ( _joinable ) // same contract as std::thread
++        std::terminate();
++    }
++    bool joinable() const { return _joinable; }
++    void join()
++    {
++      if ( _joinable )
++      {
++        pthread_join( _thread, nullptr );
++        _joinable = false;
++      }
++    }
++    void detach()
++    {
++      if ( _joinable )
++      {
++        pthread_detach( _thread );
++        _joinable = false;
++      }
++    }
++
++  private:
++    static void* run( void* arg )
++    {
++      std::unique_ptr< std::function< void() > > f( static_cast< std::function< void() >* >( arg ));
++      try {
++        (*f)();
++      }
++      catch (...) {
++        std::terminate(); // same as an exception escaping a std::thread
++      }
++      return nullptr;
++    }
++
++    pthread_t _thread;
++    bool      _joinable = false;
++  };
++
++  //================================================================================
++  /*!
++   * \brief Return "DYLD_LIBRARY_PATH='<current value>' " to put in front of a
++   *        command run through /bin/sh (system(), popen()).
++   *
++   * /bin/sh is protected by SIP: dyld removes all DYLD_* variables when it is
++   * started, so the program run by the shell does not get them. A variable
++   * assignment written in the command line is set again by the shell for
++   * that program. Empty string if DYLD_LIBRARY_PATH is not set.
++   */
++  //================================================================================
++
++  inline std::string DyldEnvPrefix()
++  {
++    const char* value = std::getenv( "DYLD_LIBRARY_PATH" );
++    if ( !value || !value[0] )
++      return std::string();
++    std::string quoted = "'";
++    for ( const char* c = value; *c; ++c )
++      if ( *c == '\'' )
++        quoted += "'\\''";
++      else
++        quoted += *c;
++    quoted += "'";
++    return "DYLD_LIBRARY_PATH=" + quoted + " ";
++  }
++
++  //================================================================================
++  /*!
++   * \brief Total and free physical memory in bytes (sysinfo() does not exist
++   *        on macOS). Return a negative value in failure case.
++   */
++  //================================================================================
++
++  inline int64_t AppleTotalRAM()
++  {
++    uint64_t mem = 0;
++    size_t   len = sizeof( mem );
++    if ( sysctlbyname( "hw.memsize", &mem, &len, nullptr, 0 ) != 0 )
++      return -1;
++    return int64_t( mem );
++  }
++
++  inline int64_t AppleFreeRAM()
++  {
++    uint32_t nbFreePages = 0;
++    size_t   len         = sizeof( nbFreePages );
++    if ( sysctlbyname( "vm.page_free_count", &nbFreePages, &len, nullptr, 0 ) != 0 )
++      return -1;
++    int64_t pageSize = 0;
++    len = sizeof( pageSize );
++    if ( sysctlbyname( "hw.pagesize", &pageSize, &len, nullptr, 0 ) != 0 )
++      return -1;
++    return int64_t( nbFreePages ) * pageSize;
++  }
++}
++
++#endif // __APPLE__
++
++#endif // __SMESH_AppleUtils_HXX__
+diff --git a/src/SMESHUtils/SMESH_MAT2d.cxx b/src/SMESHUtils/SMESH_MAT2d.cxx
+index 69f9cf6c..69eef568 100644
+--- a/src/SMESHUtils/SMESH_MAT2d.cxx
++++ b/src/SMESHUtils/SMESH_MAT2d.cxx
+@@ -25,6 +25,10 @@
+ 
+ #include "SMESH_MAT2d.hxx"
+ 
++#if defined(__APPLE__)
++#include <algorithm>
++#include <cmath>
++#endif
+ #include <list>
+ 
+ #include <BRepAdaptor_CompCurve.hxx>
+@@ -535,6 +539,9 @@ namespace
+                      double                            scale[2])
+   {
+     const double theDiscrCoef = 0.5; // to decrease minSegLen for discretization
++#if defined(__APPLE__)
++    const int    theMaxNbDiv  = 100000; // max nb of sub-segments of a discretization segment
++#endif
+     TopLoc_Location loc;
+ 
+     // discretize the EDGEs to get 2d points and segments
+@@ -587,6 +594,28 @@ namespace
+           if ( !c3d.IsNull() )
+           {
+             p = c3d->Value( u );
++#if defined(__APPLE__)
++            // Do not convert inf/NaN to int: it is undefined behaviour.
++            // With minSegLen == 0 (e.g. from getSinuousEdges()), x86_64 yields
++            // INT_MIN (no subdivision) while ARM64 saturates to INT_MAX, leading
++            // to ~2^31 push_back() calls and an apparent hang (Apple Silicon).
++            int nbDiv = 1;
++            if ( minSegLen > 0 )
++            {
++              const double nbDivReal = p.Distance( pPrev ) / minSegLen / theDiscrCoef;
++              if ( std::isfinite( nbDivReal ) && nbDivReal > 1. )
++                nbDiv = int( std::min( nbDivReal, double( theMaxNbDiv )));
++            }
++            if ( nbDiv > 1 )
++            {
++              double dU = ( u - points.back()._u ) / nbDiv;
++              for ( int iD = 1; iD < nbDiv; ++iD )
++              {
++                double uD = points.back()._u + dU;
++                points.push_back( UVU( c2d->Value( uD ), uD ));
++              }
++            }
++#else
+             int nbDiv = int( p.Distance( pPrev ) / minSegLen / theDiscrCoef );
+             double dU = ( u - points.back()._u ) / nbDiv;
+             for ( int iD = 1; iD < nbDiv; ++iD )
+@@ -594,6 +623,7 @@ namespace
+               double uD = points.back()._u + dU;
+               points.push_back( UVU( c2d->Value( uD ), uD ));
+             }
++#endif
+             pPrev = p;
+           }
+           points.push_back( UVU( c2d->Value( u ), u ));
+diff --git a/src/SMESHUtils/SMESH_MGLicenseKeyGen.cxx b/src/SMESHUtils/SMESH_MGLicenseKeyGen.cxx
+index 5b0fec43..e2b7f9d3 100644
+--- a/src/SMESHUtils/SMESH_MGLicenseKeyGen.cxx
++++ b/src/SMESHUtils/SMESH_MGLicenseKeyGen.cxx
+@@ -212,9 +212,15 @@ namespace
+ 
+       libraryFile._isURL = false;
+       if ( boost::regex_match( libraryFile._name, matchResult, urlRegex ))
++#if defined(__APPLE__)
++        libraryFile._isURL = ( !matchResult.str( static_cast<int>(SCHEME) ).empty() &&
++                              !matchResult.str( static_cast<int>(AUTHORITY) ).empty() &&
++                              !matchResult.str( static_cast<int>(PATH) ).empty() );
++#else
+         libraryFile._isURL = ( !matchResult.str( SCHEME    ).empty() &&
+                               !matchResult.str( AUTHORITY ).empty() &&
+                               !matchResult.str( PATH      ).empty() );
++#endif
+     }
+     if(libraryFile._isURL)
+       return true;
+@@ -226,9 +232,15 @@ namespace
+ 
+       libraryFile._isURL = false;
+       if ( boost::regex_match( libraryFile._name, matchResult, urlRegex ))
++#if defined(__APPLE__)
++        libraryFile._isURL = ( !matchResult.str( static_cast<int>(HOST) ).empty() &&
++                              !matchResult.str( static_cast<int>(PORT) ).empty() &&
++                              !matchResult.str( static_cast<int>(PATH) ).empty() );
++#else
+         libraryFile._isURL = ( !matchResult.str( HOST ).empty() &&
+                               !matchResult.str( PORT ).empty() &&
+                               !matchResult.str( PATH ).empty() );
++#endif
+     }
+     return libraryFile._isURL;
+   }
+diff --git a/src/SMESH_I/SMESH_2smeshpy.cxx b/src/SMESH_I/SMESH_2smeshpy.cxx
+index d4d72494..eae792cf 100644
+--- a/src/SMESH_I/SMESH_2smeshpy.cxx
++++ b/src/SMESH_I/SMESH_2smeshpy.cxx
+@@ -24,6 +24,11 @@
+ // Created   : Fri Nov 18 13:20:10 2005
+ // Author    : Edward AGAPOV (eap)
+ //
++
++#if defined(__APPLE__) && defined(__arm64__)
++#include <mach/arm/thread_status.h>
++#endif
++
+ #include "SMESH_2smeshpy.hxx"
+ 
+ #include "SMESH_PythonDump.hxx"
+diff --git a/src/SMESH_I/SMESH_Gen_i.cxx b/src/SMESH_I/SMESH_Gen_i.cxx
+index 2aef5212..61a4766f 100644
+--- a/src/SMESH_I/SMESH_Gen_i.cxx
++++ b/src/SMESH_I/SMESH_Gen_i.cxx
+@@ -23,6 +23,10 @@
+ //  Author : Paul RASCLE, EDF
+ //  Module : SMESH
+ 
++#if defined(__APPLE__) && defined(__arm64__)
++#include <mach/arm/thread_status.h>
++#endif
++
+ #include <BRepPrimAPI_MakeBox.hxx>
+ #include <BRepPrimAPI_MakeCylinder.hxx>
+ #include <BRepPrimAPI_MakeSphere.hxx>
+diff --git a/src/SMESH_I/SMESH_Homard_i.cxx b/src/SMESH_I/SMESH_Homard_i.cxx
+index d06887e1..b77fb7ad 100644
+--- a/src/SMESH_I/SMESH_Homard_i.cxx
++++ b/src/SMESH_I/SMESH_Homard_i.cxx
+@@ -86,7 +86,13 @@ SMESHHOMARD::HOMARD_Gen_ptr SMESH_Gen_i::CreateHOMARD_ADAPT()
+   }
+   else {
+     std::string homard_exec = getenv("HOMARD_ROOT_DIR");
++#if defined(__APPLE__)
++    // bin/salome/homard is the HOMARD stubs package on macOS (case-insensitive
++    // file system): the executable is installed as homard.exe
++    homard_exec += "/bin/salome/homard.exe";
++#else
+     homard_exec += "/bin/salome/homard";
++#endif
+     if (!SMESH_File(homard_exec).exists())
+       THROW_SALOME_CORBA_EXCEPTION("HOMARD module is not built", SALOME::INTERNAL_ERROR);
+   }
+diff --git a/src/SMESH_I/SMESH_NoteBook.cxx b/src/SMESH_I/SMESH_NoteBook.cxx
+index ccb4ae33..71754c67 100644
+--- a/src/SMESH_I/SMESH_NoteBook.cxx
++++ b/src/SMESH_I/SMESH_NoteBook.cxx
+@@ -20,6 +20,11 @@
+ // File      : SMESH_NoteBook.cxx
+ // Author    : Roman NIKOLAEV
+ //
++
++#if defined(__APPLE__) && defined(__arm64__)
++#include <mach/arm/thread_status.h>
++#endif
++
+ #include "SMESH_2smeshpy.hxx"
+ #include "SMESH_NoteBook.hxx"
+ #include "SMESH_Gen_i.hxx"
+diff --git a/src/SMESH_I/SMESH_PreMeshInfo.cxx b/src/SMESH_I/SMESH_PreMeshInfo.cxx
+index 53229d48..480fb991 100644
+--- a/src/SMESH_I/SMESH_PreMeshInfo.cxx
++++ b/src/SMESH_I/SMESH_PreMeshInfo.cxx
+@@ -24,6 +24,10 @@
+ // Author    : Edward AGAPOV (eap)
+ //
+ 
++#if defined(__APPLE__) && defined(__arm64__)
++#include <mach/arm/thread_status.h>
++#endif
++
+ #include "SMESH_PreMeshInfo.hxx"
+ 
+ #include "DriverMED.hxx"
+diff --git a/src/SMESH_SWIG/mesher_launcher.py b/src/SMESH_SWIG/mesher_launcher.py
+index 30f124df..2d789093 100644
+--- a/src/SMESH_SWIG/mesher_launcher.py
++++ b/src/SMESH_SWIG/mesher_launcher.py
+@@ -28,7 +28,13 @@ import subprocess as sp
+ 
+ from argparse import ArgumentParser
+ 
+-import pylauncher
++if sys.platform != 'darwin':
++    import pylauncher
++else:
++    # macOS: pylauncher is only needed by --method=cluster. Imported here, a
++    # pylauncher library not found makes every local run fail before the
++    # mesher is started. Imported in main() instead.
++    pylauncher = None
+ 
+ MESHER_HANDLED = ["NETGEN3D","NETGEN2D","NETGEN1D","NETGEN1D2D","NETGEN1D2D","GMSH3D"]
+ 
+@@ -121,6 +127,14 @@ def run_local(args):
+         new_element_file=args.new_element_file,
+         log_file=path.join(path.dirname(args.shape_file), "run.log"),
+         output_mesh_file=args.output_mesh_file)
++    if sys.platform == 'darwin':
++        # macOS: /bin/sh is protected by SIP, dyld removes DYLD_* when it starts,
++        # so the runner would not find its libraries. An assignment written in
++        # the command line is set again by the shell for the runner.
++        from shlex import quote
++        dyld_path = environ.get("DYLD_LIBRARY_PATH", "")
++        if dyld_path:
++            cmd = "DYLD_LIBRARY_PATH={} {}".format(quote(dyld_path), cmd)
+     sp.check_output(cmd, shell=True, cwd=path.dirname(args.shape_file))
+ 
+ def run_pylauncher(args):
+@@ -317,6 +331,9 @@ def main():
+     if args.method == "local":
+         run_local(args)
+     elif args.method == "cluster":
++        if sys.platform == 'darwin':
++            global pylauncher
++            import pylauncher
+         run_pylauncher(args)
+     else:
+         raise Exception("Unknown method {}".format(args.method))
+diff --git a/src/StdMeshers/StdMeshers_Cartesian_3D_Grid.hxx b/src/StdMeshers/StdMeshers_Cartesian_3D_Grid.hxx
+index df92d971..ed2290af 100644
+--- a/src/StdMeshers/StdMeshers_Cartesian_3D_Grid.hxx
++++ b/src/StdMeshers/StdMeshers_Cartesian_3D_Grid.hxx
+@@ -37,6 +37,9 @@
+ #include <memory>
+ #include <mutex>
+ #include <thread>
++#if defined(__APPLE__)
++#include "SMESH_AppleUtils.hxx"
++#endif
+ 
+ // SMESH
+ #include "SMESH_StdMeshers.hxx"
+@@ -516,6 +519,36 @@ namespace Cartesian3D
+   };
+ 
+   // Implement parallel computation of Hexa with c++ thread implementation
++#if defined(__APPLE__)
++  // macOS: std::thread gets the 512 KB default stack of macOS, too small for the
++  // computation of hexahedra. Same distribution of the tasks as parallel_for()
++  // below, in threads with a Linux-like stack.
++  template<typename Iterator, class Function>
++  void parallel_for_apple(const Iterator& first, const Iterator& last, Function& f, const unsigned int nthreads)
++  {
++    const unsigned int numTasksTotal = last - first;
++    const unsigned int nbThreads     = std::min( nthreads, numTasksTotal );
++    if ( nbThreads == 0 )
++      return;
++    const unsigned int numTasksInThread = numTasksTotal / nbThreads;
++    const unsigned int remainder        = numTasksTotal % nbThreads;
++
++    std::vector< SMESHUtils::AppleThread > threads;
++    threads.reserve( nbThreads );
++    Iterator it = first;
++    for ( unsigned int i = 0; i < nbThreads; ++i )
++    {
++      Iterator curLast = it + ( numTasksInThread + ( i < remainder ? 1 : 0 ));
++      threads.emplace_back( [it, curLast, &f]() { std::for_each( it, curLast, f ); } );
++      it = curLast;
++    }
++    for ( SMESHUtils::AppleThread& t : threads )
++      t.join();
++
++    MESSAGE("Parallel computation was finished successfully");
++  }
++#endif
++
+   template<typename Iterator, class Function>
+   void parallel_for(const Iterator& first, const Iterator& last, Function&& f, const unsigned int nthreads = 1)
+   {
+@@ -523,6 +556,11 @@ namespace Cartesian3D
+ 
+     assert(nthreads > 0);
+ 
++#if defined(__APPLE__)
++    parallel_for_apple( first, last, f, nthreads );
++    return;
++#endif
++
+     const unsigned int numTasksTotal = last - first;
+     std::vector<std::thread> threads;
+     Iterator it = first;
+diff --git a/src/StdMeshersGUI/StdMeshersGUI_SubShapeSelectorWdg.cxx b/src/StdMeshersGUI/StdMeshersGUI_SubShapeSelectorWdg.cxx
+index 9d21c930..e5919874 100644
+--- a/src/StdMeshersGUI/StdMeshersGUI_SubShapeSelectorWdg.cxx
++++ b/src/StdMeshersGUI/StdMeshersGUI_SubShapeSelectorWdg.cxx
+@@ -21,6 +21,11 @@
+ // Author : Open CASCADE S.A.S. (dmv)
+ // SMESH includes
+ //
++
++#if defined(__APPLE__) && defined(__arm64__)
++#include <mach/arm/thread_status.h>
++#endif
++
+ #include "StdMeshersGUI_SubShapeSelectorWdg.h"
+ 
+ // SMESH Includes
+diff --git a/test/tests.set b/test/tests.set
+index 12ac8e0d..d7fa9a14 100644
+--- a/test/tests.set
++++ b/test/tests.set
+@@ -28,7 +28,6 @@ SET(SMESH_WITH_SHAPER
+   doublenodes_polyhedra.py
+   test_vlapi_growthlayer.py
+   shaper_smesh_groups_without_session.py
+-  SMESH_controls_3D_warping.py
+   test_vlapi_shrinkgeometry.py
+   basic_shaper_smesh_without_session.py
+   body_fitting_viscous_layer_cylinder.py
+@@ -40,6 +39,7 @@ SET(SMESH_WITH_MG
+   blocFissure_04_without_session.py
+   blocFissure_05_without_session.py
+   blocFissure_06_without_session.py
++  SMESH_controls_3D_warping.py
+   test_import_1D2D_with_tetras_and_pyras.py
+   test_smeshplugins.py
+   split_overconstrained_box.py

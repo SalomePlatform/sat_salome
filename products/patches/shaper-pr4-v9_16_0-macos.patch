@@ -1,0 +1,420 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 0b0e58f7..aebf2236 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -34,6 +34,15 @@ ENDIF(WIN32)
+ # ===========================
+ SET(CMAKE_MODULE_PATH "${CMAKE_SOURCE_DIR}/CMakeCommon" ${CMAKE_MODULE_PATH})
+ 
++IF(APPLE)
++  # macOS: let dylibs and plugin bundles resolve symbols at load time, as ELF
++  # shared objects do on Linux
++  SET(CMAKE_SHARED_LINKER_FLAGS "${CMAKE_SHARED_LINKER_FLAGS} -undefined dynamic_lookup")
++  SET(CMAKE_MODULE_LINKER_FLAGS "${CMAKE_MODULE_LINKER_FLAGS} -undefined dynamic_lookup")
++  FIND_PACKAGE(OpenGL REQUIRED) # OPENGL_LIBRARIES, linked by SketcherPrs and XGUI
++ENDIF()
++
++
+ # Detect SALOME mode; append path to SALOME macros
+ # ================================================
+ SET(HAVE_SALOME NO)
+@@ -122,7 +131,7 @@ IF(DEFINED ENV{LIBXML2_ROOT_DIR})
+         FILE(TO_CMAKE_PATH $ENV{LIBXML2_ROOT_DIR}/lib/libxml2.lib LIBXML2_LIBRARIES)
+         FILE(TO_CMAKE_PATH $ENV{LIBXML2_ROOT_DIR}/include LIBXML2_INCLUDE_DIR)
+     ELSEIF(NOT "$ENV{LIBXML2_ROOT_DIR}" STREQUAL "/usr")
+-        FILE(TO_CMAKE_PATH $ENV{LIBXML2_ROOT_DIR}/lib/libxml2.so LIBXML2_LIBRARIES)
++        FILE(TO_CMAKE_PATH $ENV{LIBXML2_ROOT_DIR}/lib/libxml2${CMAKE_SHARED_LIBRARY_SUFFIX} LIBXML2_LIBRARIES)
+         FILE(TO_CMAKE_PATH $ENV{LIBXML2_ROOT_DIR}/include/libxml2 LIBXML2_INCLUDE_DIR)
+     ENDIF()
+ ENDIF()
+diff --git a/src/CollectionPlugin/CollectionPlugin_WidgetField.cpp b/src/CollectionPlugin/CollectionPlugin_WidgetField.cpp
+index aa4117b5..96c41ff3 100644
+--- a/src/CollectionPlugin/CollectionPlugin_WidgetField.cpp
++++ b/src/CollectionPlugin/CollectionPlugin_WidgetField.cpp
+@@ -134,6 +134,11 @@ ModuleBase_WidgetSelector(theParent, theWorkshop, theData), myHeaderEditor(0),
+   // Types definition controls
+   QWidget* aTypesWgt = new QWidget(this);
+   QFormLayout* aTypesLayout = new QFormLayout(aTypesWgt);
++#ifdef __APPLE__
++  // the native macOS style keeps the fields at their size hint
++  // (FieldsStayAtSizeHint): let them fill the panel as on Linux
++  aTypesLayout->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
++#endif
+   aTypesLayout->setContentsMargins(0, 0, 0, 0);
+   aMainLayout->addWidget(aTypesWgt);
+ 
+diff --git a/src/Config/Config_Common.cpp b/src/Config/Config_Common.cpp
+index 9d14fb8a..9a0452f2 100644
+--- a/src/Config/Config_Common.cpp
++++ b/src/Config/Config_Common.cpp
+@@ -220,15 +220,26 @@ std::string library(const std::string& theLibName)
+   if(theLibName.empty())
+     return std::string();
+   std::string aLibName = theLibName;
+-#ifndef WIN32
+-  static std::string aLibExt( ".so" );
++#if defined(WIN32)
++  static std::string aLibExt(".dll");
++#elif defined(__APPLE__)
++  static std::string aLibExt( ".dylib" );
+   if (aLibName.size() < 3 || aLibName.substr(0, 3) !="lib") {
+     aLibName = "lib" + aLibName;
+   }
+ #else
+-  static std::string aLibExt(".dll");
++  static std::string aLibExt( ".so" );
++  if (aLibName.size() < 3 || aLibName.substr(0, 3) !="lib") {
++    aLibName = "lib" + aLibName;
++  }
+ #endif
++#if defined(__APPLE__)
++  // ".dylib" is longer than 4 characters
++  std::string anExt = aLibName.size() >= aLibExt.size() ?
++    aLibName.substr(aLibName.size() - aLibExt.size()) : std::string();
++#else
+   std::string anExt = aLibName.substr(aLibName.size() - 4);
++#endif
+   if (anExt != aLibExt)
+     aLibName += aLibExt;
+ 
+diff --git a/src/Config/Config_Common.h b/src/Config/Config_Common.h
+index 73a71970..b31d0ff4 100644
+--- a/src/Config/Config_Common.h
++++ b/src/Config/Config_Common.h
+@@ -106,10 +106,10 @@ CONFIG_EXPORT bool getParametersInfo(xmlNodePtr theNode, std::string& outPropert
+ /*!
+  \brief Convert the given parameter to the platform-specific library name.
+ 
+- The function appends platform-specific prefix (lib) and suffix (.dll/.so)
++ The function appends platform-specific prefix (lib) and suffix (.dll/.so/.dylib)
+  to the library file name.
+- For example, if \a str = "mylib", "libmylib.so" is returned for Linux and
+- mylib.dll for Windows.
++ For example, if \a str = "mylib", "libmylib.so" is returned for Linux,
++ mylib.dll for Windows and libmylib.dylib for MacOS.
+ 
+  \param str short library name
+  \return full library name
+diff --git a/src/Config/Config_ModuleReader.cpp b/src/Config/Config_ModuleReader.cpp
+index 31df075d..a8d82646 100644
+--- a/src/Config/Config_ModuleReader.cpp
++++ b/src/Config/Config_ModuleReader.cpp
+@@ -398,6 +398,18 @@ void Config_ModuleReader::loadLibrary(const std::string& theLibName)
+   HINSTANCE aModLib = ::LoadLibraryA(aFileName.c_str());
+   #else
+   void* aModLib = dlopen( aFileName.c_str(), RTLD_LAZY | RTLD_GLOBAL );
++    #if defined(__APPLE__)
++    // plugins are CMake MODULE libraries, named .so on macOS: try it when the
++    // .dylib cannot be loaded, and keep the error of both attempts
++    std::string aDylibError;
++    if (!aModLib)
++    {
++        const char* anError = dlerror();
++        aDylibError = anError ? anError : "";
++        std::string aDylibName = aFileName.substr(0, aFileName.size() - 6) + ".so";
++        aModLib = dlopen( aDylibName.c_str(), RTLD_LAZY | RTLD_GLOBAL );
++    }
++    #endif
+   #endif
+   if(!aModLib && theLibName != "DFBrowser") { // don't show error for internal debugging tool
+ // LCOV_EXCL_START
+@@ -413,6 +425,9 @@ void Config_ModuleReader::loadLibrary(const std::string& theLibName)
+                                    MAKELANGID(LANG_NEUTRAL, SUBLANG_DEFAULT),
+                                    (LPSTR)&messageBuffer, 0, NULL);
+     anErrorMsg += ": " +  std::string(messageBuffer, size);
++    #elif defined(__APPLE__)
++    const char* aSoError = dlerror();
++    anErrorMsg += ": " + aDylibError + "\n" + std::string(aSoError ? aSoError : "");
+     #else
+     anErrorMsg += ": " + std::string(dlerror());
+     #endif
+diff --git a/src/ModuleBase/ModuleBase_ParamSpinBox.cpp b/src/ModuleBase/ModuleBase_ParamSpinBox.cpp
+index 7129ea9f..45251df3 100644
+--- a/src/ModuleBase/ModuleBase_ParamSpinBox.cpp
++++ b/src/ModuleBase/ModuleBase_ParamSpinBox.cpp
+@@ -34,6 +34,12 @@
+ #include <iostream>
+ #include <cfloat>
+ 
++#ifdef __APPLE__
++#include <QFontMetrics>
++#include <QStyle>
++#include <QStyleOption>
++#endif
++
+ 
+ bool isVariableSymbol(const QChar& theChar) {
+   if (theChar.isLetterOrNumber())
+@@ -76,6 +82,37 @@ ModuleBase_ParamSpinBox::ModuleBase_ParamSpinBox(QWidget* theParent, int thePrec
+   myValidator->setDecimals(thePrecision);
+ }
+ 
++#ifdef __APPLE__
++/*!
++ \brief Size hint of the spin box (macOS).
++
++ QAbstractSpinBox::sizeHint() measures the text of its private minimum and
++ maximum values. This class keeps its values in the line edit, so that text
++ is empty and the hint is only a few pixels wide. On Linux and Windows the
++ form layouts stretch the field anyway (QFormLayout::AllNonFixedFieldsGrow);
++ the native macOS style keeps the fields at their size hint
++ (QFormLayout::FieldsStayAtSizeHint), hence tiny input fields.
++ The hint is widened to hold a value such as "-123456.123456".
++*/
++QSize ModuleBase_ParamSpinBox::sizeHint() const
++{
++  QSize aHint = QAbstractSpinBox::sizeHint();
++
++  const int aDecimals = qBound(0, decimals(), 6);
++  QString aSample = QString("-") + QString(6, '0');
++  if (aDecimals > 0)
++    aSample += QString(".") + QString(aDecimals, '0');
++
++  const QFontMetrics aMetrics(fontMetrics());
++  const QSize aContents(aMetrics.horizontalAdvance(aSample) + 2, // + cursor
++                        lineEdit()->sizeHint().height());
++  QStyleOptionSpinBox anOption;
++  initStyleOption(&anOption);
++  return aHint.expandedTo(
++    style()->sizeFromContents(QStyle::CT_SpinBox, &anOption, aContents, this));
++}
++#endif
++
+ void ModuleBase_ParamSpinBox::setCompletionList(QStringList& theList)
+ {
+   theList.removeDuplicates();
+diff --git a/src/ModuleBase/ModuleBase_ParamSpinBox.h b/src/ModuleBase/ModuleBase_ParamSpinBox.h
+index e864724f..1ccb0ceb 100644
+--- a/src/ModuleBase/ModuleBase_ParamSpinBox.h
++++ b/src/ModuleBase/ModuleBase_ParamSpinBox.h
+@@ -59,6 +59,11 @@ public:
+ 
+   virtual void stepBy(int);
+ 
++#ifdef __APPLE__
++  /// Size hint wide enough for a value or a short expression (see the .cpp)
++  virtual QSize sizeHint() const;
++#endif
++
+ //  virtual double valueFromText(const QString&) const;
+ //  virtual QString textFromValue (double value) const;
+ 
+diff --git a/src/ModuleBase/ModuleBase_WidgetDoubleValue.cpp b/src/ModuleBase/ModuleBase_WidgetDoubleValue.cpp
+index 34300070..51d8f321 100644
+--- a/src/ModuleBase/ModuleBase_WidgetDoubleValue.cpp
++++ b/src/ModuleBase/ModuleBase_WidgetDoubleValue.cpp
+@@ -58,6 +58,11 @@ ModuleBase_WidgetDoubleValue::ModuleBase_WidgetDoubleValue(QWidget* theParent,
+     : ModuleBase_ModelWidget(theParent, theData), myHasDefault(false)
+ {
+   QFormLayout* aControlLay = new QFormLayout(this);
++#ifdef __APPLE__
++  // the native macOS style keeps the fields at their size hint
++  // (FieldsStayAtSizeHint): let them fill the panel as on Linux
++  aControlLay->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
++#endif
+   ModuleBase_Tools::adjustMargins(aControlLay);
+ 
+   QString aLabelText = translate(theData->widgetLabel());
+diff --git a/src/ModuleBase/ModuleBase_WidgetFeatureSelector.cpp b/src/ModuleBase/ModuleBase_WidgetFeatureSelector.cpp
+index 3258bef4..f8b96ec5 100644
+--- a/src/ModuleBase/ModuleBase_WidgetFeatureSelector.cpp
++++ b/src/ModuleBase/ModuleBase_WidgetFeatureSelector.cpp
+@@ -69,6 +69,11 @@ ModuleBase_WidgetFeatureSelector::ModuleBase_WidgetFeatureSelector(QWidget* theP
+ : ModuleBase_WidgetValidated(theParent, theWorkshop, theData)
+ {
+   QFormLayout* aLayout = new QFormLayout(this);
++#ifdef __APPLE__
++  // the native macOS style keeps the fields at their size hint
++  // (FieldsStayAtSizeHint): let them fill the panel as on Linux
++  aLayout->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
++#endif
+   ModuleBase_Tools::adjustMargins(aLayout);
+ 
+   QString aLabelText = translate(theData->widgetLabel());
+diff --git a/src/ModuleBase/ModuleBase_WidgetIntValue.cpp b/src/ModuleBase/ModuleBase_WidgetIntValue.cpp
+index c74e0b66..3e0125d7 100644
+--- a/src/ModuleBase/ModuleBase_WidgetIntValue.cpp
++++ b/src/ModuleBase/ModuleBase_WidgetIntValue.cpp
+@@ -54,6 +54,11 @@ ModuleBase_WidgetIntValue::ModuleBase_WidgetIntValue(QWidget* theParent,
+ : ModuleBase_ModelWidget(theParent, theData), myHasDefault(false)
+ {
+   QFormLayout* aControlLay = new QFormLayout(this);
++#ifdef __APPLE__
++  // the native macOS style keeps the fields at their size hint
++  // (FieldsStayAtSizeHint): let them fill the panel as on Linux
++  aControlLay->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
++#endif
+   ModuleBase_Tools::adjustMargins(aControlLay);
+ 
+   QString aLabelText = translate(theData->widgetLabel());
+diff --git a/src/ModuleBase/ModuleBase_WidgetLineEdit.cpp b/src/ModuleBase/ModuleBase_WidgetLineEdit.cpp
+index bb74aca1..735bf55f 100644
+--- a/src/ModuleBase/ModuleBase_WidgetLineEdit.cpp
++++ b/src/ModuleBase/ModuleBase_WidgetLineEdit.cpp
+@@ -92,6 +92,11 @@ ModuleBase_WidgetLineEdit::ModuleBase_WidgetLineEdit(QWidget* theParent,
+ : ModuleBase_ModelWidget(theParent, theData)
+ {
+   QFormLayout* aMainLay = new QFormLayout(this);
++#ifdef __APPLE__
++  // the native macOS style keeps the fields at their size hint
++  // (FieldsStayAtSizeHint): let them fill the panel as on Linux
++  aMainLay->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
++#endif
+   ModuleBase_Tools::adjustMargins(aMainLay);
+   QString aLabelText = translate(theData->widgetLabel());
+   QString aLabelIcon = QString::fromStdString(theData->widgetIcon());
+diff --git a/src/ModuleBase/ModuleBase_WidgetPointInput.cpp b/src/ModuleBase/ModuleBase_WidgetPointInput.cpp
+index 3af78621..aa5767ec 100644
+--- a/src/ModuleBase/ModuleBase_WidgetPointInput.cpp
++++ b/src/ModuleBase/ModuleBase_WidgetPointInput.cpp
+@@ -56,6 +56,11 @@ ModuleBase_WidgetPointInput::ModuleBase_WidgetPointInput(QWidget* theParent,
+     }
+   }
+   QFormLayout* aMainlayout = new QFormLayout(this);
++#ifdef __APPLE__
++  // the native macOS style keeps the fields at their size hint
++  // (FieldsStayAtSizeHint): let them fill the panel as on Linux
++  aMainlayout->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
++#endif
+   ModuleBase_Tools::adjustMargins(aMainlayout);
+ 
+   myXSpin = new ModuleBase_ParamSpinBox(this);
+diff --git a/src/ModuleBase/ModuleBase_WidgetRadiobox.cpp b/src/ModuleBase/ModuleBase_WidgetRadiobox.cpp
+index 6b5df296..069743f4 100644
+--- a/src/ModuleBase/ModuleBase_WidgetRadiobox.cpp
++++ b/src/ModuleBase/ModuleBase_WidgetRadiobox.cpp
+@@ -32,6 +32,11 @@ ModuleBase_WidgetRadiobox::ModuleBase_WidgetRadiobox(QWidget* theParent,
+   : ModuleBase_PagedContainer(theParent, theData)
+ {
+   myLayout = new QFormLayout(this);
++#ifdef __APPLE__
++  // the native macOS style keeps the fields at their size hint
++  // (FieldsStayAtSizeHint): let them fill the panel as on Linux
++  myLayout->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
++#endif
+   ModuleBase_Tools::adjustMargins(myLayout);
+   myGroup = new QButtonGroup(this);
+   myGroup->setExclusive(true);
+diff --git a/src/ModuleBase/ModuleBase_WidgetShapeSelector.cpp b/src/ModuleBase/ModuleBase_WidgetShapeSelector.cpp
+index c518b4ae..0315bd0c 100644
+--- a/src/ModuleBase/ModuleBase_WidgetShapeSelector.cpp
++++ b/src/ModuleBase/ModuleBase_WidgetShapeSelector.cpp
+@@ -84,6 +84,11 @@ ModuleBase_WidgetShapeSelector::ModuleBase_WidgetShapeSelector(QWidget* theParen
+ : ModuleBase_WidgetSelector(theParent, theWorkshop, theData)
+ {
+   QFormLayout* aLayout = new QFormLayout(this);
++#ifdef __APPLE__
++  // the native macOS style keeps the fields at their size hint
++  // (FieldsStayAtSizeHint): let them fill the panel as on Linux
++  aLayout->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
++#endif
+   ModuleBase_Tools::adjustMargins(aLayout);
+ 
+   QString aLabelText = translate(theData->widgetLabel());
+diff --git a/src/SketcherPrs/CMakeLists.txt b/src/SketcherPrs/CMakeLists.txt
+index ba8a7a86..e8ea8dce 100644
+--- a/src/SketcherPrs/CMakeLists.txt
++++ b/src/SketcherPrs/CMakeLists.txt
+@@ -87,6 +87,8 @@ SET(PROJECT_LIBRARIES
+ 
+ IF(WIN32)
+     SET(PROJECT_LIBRARIES ${PROJECT_LIBRARIES} opengl32)
++ELSEIF(APPLE)
++    SET(PROJECT_LIBRARIES ${PROJECT_LIBRARIES} ${OPENGL_LIBRARIES})
+ ELSE()
+     SET(PROJECT_LIBRARIES ${PROJECT_LIBRARIES} GL)
+ ENDIF()
+diff --git a/src/XGUI/CMakeLists.txt b/src/XGUI/CMakeLists.txt
+index 68388dea..cbebb421 100644
+--- a/src/XGUI/CMakeLists.txt
++++ b/src/XGUI/CMakeLists.txt
+@@ -171,6 +171,8 @@ ENDIF(NOT ${HAVE_SALOME})
+ 
+ IF(WIN32)
+     SET(PROJECT_LIBRARIES ${PROJECT_LIBRARIES} opengl32)
++ELSEIF(APPLE)
++    SET(PROJECT_LIBRARIES ${PROJECT_LIBRARIES} ${OPENGL_LIBRARIES})
+ ELSE()
+     SET(PROJECT_LIBRARIES ${PROJECT_LIBRARIES} GL)
+ ENDIF()
+diff --git a/src/XGUI/XGUI_Workshop.cpp b/src/XGUI/XGUI_Workshop.cpp
+index 92647041..76f8b0c8 100644
+--- a/src/XGUI/XGUI_Workshop.cpp
++++ b/src/XGUI/XGUI_Workshop.cpp
+@@ -1505,9 +1505,25 @@ ModuleBase_IModule* XGUI_Workshop::loadModule(const QString& theModule)
+   }
+ #else
+   void* modLib = dlopen( libName.toLatin1(), RTLD_LAZY | RTLD_GLOBAL );
++  #ifdef __APPLE__
++  // plugins are CMake MODULE libraries, named .so on macOS: try it when the
++  // .dylib cannot be loaded, and keep the error of both attempts
++  if ( !modLib ) {
++    QString aDylibError = QString( "Can not load library %1. %2" ).arg( libName ).arg( dlerror() );
++    QString aSoName = libName;
++    aSoName.chop(6);
++    aSoName += ".so";
++    modLib = dlopen( aSoName.toLatin1(), RTLD_LAZY | RTLD_GLOBAL );
++    if ( !modLib )
++      err = aDylibError + "\n" +
++            QString( "Can not load library %1. %2" ).arg( aSoName ).arg( dlerror() );
++  }
++  if ( modLib ) {
++  #else
+   if ( !modLib ) {
+     err = QString( "Can not load library %1. %2" ).arg( libName ).arg( dlerror() );
+   } else {
++  #endif
+     crtInst = (CREATE_FUNC)dlsym( modLib, CREATE_MODULE );
+     if ( !crtInst ) {
+       err = QString( "Failed to find function %1. %2" ).arg( CREATE_MODULE ).arg( dlerror() );
+@@ -3649,6 +3665,11 @@ void XGUI_Workshop::changeIsoLines(const QObjectPtrList& theObjects)
+ 
+   QWidget* aIsosWgt = new QWidget(&aDlg);
+   QFormLayout* aLayout = new QFormLayout(aIsosWgt);
++#ifdef __APPLE__
++  // the native macOS style keeps the fields at their size hint
++  // (FieldsStayAtSizeHint): let them fill the panel as on Linux
++  aLayout->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
++#endif
+   ModuleBase_Tools::adjustMargins(aLayout);
+   aDlg.setContent(aIsosWgt);
+ 
+diff --git a/test.hdfs/testme.py b/test.hdfs/testme.py
+index 85d52462..fa97a863 100644
+--- a/test.hdfs/testme.py
++++ b/test.hdfs/testme.py
+@@ -52,15 +52,29 @@ if __name__ == '__main__':
+   cmd= [runSalome , "--modules", "SHAPER,GEOM,SHAPERSTUDY", "--gui", "--splash", "0", test_hdfpy, "args:" + hdffile + "," + testdatafile + "," + testlogfile]
+   if platform.system() == "Windows" :
+     cmd = ["python3", *cmd]
+-  proc = subprocess.Popen(cmd)
++  if sys.platform == 'darwin':
++    # macOS: python started directly (the shebang goes through /usr/bin/env, which loses DYLD_* with SIP),
++    # in its own process group; PIDs of the sessions already registered on the port, to kill only this one
++    import salome_macos, salome_utils
++    port = salome_utils.getPortNumber()
++    pidsBefore = salome_macos.getSessionPids(port)
++    proc = subprocess.Popen([sys.executable, *cmd], start_new_session=True)
++  else:
++    proc = subprocess.Popen(cmd)
+   try:
+     proc.communicate(timeout = testTimeout)
+   except subprocess.TimeoutExpired:
+     isOk = False
+-    import salome_utils
+-    port = salome_utils.getPortNumber()
+-    import killSalomeWithPort
+-    killSalomeWithPort.killMyPort(port)
++    if sys.platform == 'darwin':
++      # macOS: killMyPort(port) would kill all the sessions sharing the pidict file of the port
++      import killSalomeWithPort
++      killSalomeWithPort.killProcessSSL(port, sorted(salome_macos.getSessionPids(port) - pidsBefore))
++      salome_macos.killProcessGroup(proc)
++    else:
++      import salome_utils
++      port = salome_utils.getPortNumber()
++      import killSalomeWithPort
++      killSalomeWithPort.killMyPort(port)
+     error = "Killed by CPU limit."
+ 
+   assert isOk, "Test failed. {}".format(error)
