@@ -35,7 +35,7 @@ default :
                    "libxt-dev", "libxcursor-dev", "libtbb-dev", "libxrandr-dev"]
 
         brew : []
-        brew_dev : ["gcc", "autoconf", "automake", "libtool", "pkgconf"]
+        brew_dev : ["gcc", "autoconf", "automake", "libtool", "pkgconf", "xz", "zstd", "lz4"]
         # specific to some platform(s)
         "CO7" :
         {
