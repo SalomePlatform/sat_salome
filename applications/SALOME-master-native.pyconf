@@ -221,11 +221,11 @@ APPLICATION :
         'CALCULATOR'
         'HELLO'
         'PYHELLO'
-        'EFICAS'
-        'EFICAS_TOOLS'
+        'EFICAS' : 'V9_16_BR'
+        'EFICAS_TOOLS' : 'V9_16_BR'
         'PY2CPP'
-        'ADAO'
-        'ADAO_INTERFACE'
+        'ADAO' : 'V9_16_BR'
+        'ADAO_INTERFACE' : 'V9_16_BR'
         'PARAVISADDONS'
         'OPENTURNS_SALOME'
         'YDEFX'
@@ -253,7 +253,7 @@ APPLICATION :
         pip : 'yes'
         pip_install_dir : 'python'
         single_install_dir : "no"
-        modules_use_pip : "yes"
+        modules_use_pip : "no"
     }
 }
 __overwrite__ :
