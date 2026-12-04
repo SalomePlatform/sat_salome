@@ -279,11 +279,11 @@ APPLICATION :
     properties :
     {
         mesa_launcher_in_package : "yes"
-        git_server : 'github'
+        git_server : 'tuleap'
         pip : 'yes'
         pip_install_dir : 'python'
         single_install_dir : "no"
-        modules_use_pip : "yes"
+        modules_use_pip : "no"
     }
 }
 __overwrite__ :
