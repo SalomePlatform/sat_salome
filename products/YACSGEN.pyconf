@@ -29,8 +29,13 @@ default :
        incremental : "yes"
        is_SALOME_product: "yes"
     }
-} 
- 
+}
+
+version_V9_16_0_macOS :
+{
+    patches : ["YACSGEN.macos.arm64.patch"]
+}
+
 version_V7_8_BR :
 {
     compil_script : "YACSGEN.py"
@@ -41,5 +46,4 @@ version_V7_8_BR :
        is_SALOME_module : "yes"
        is_SALOME_product: "yes"
     }
-} 
- 
+}

@@ -28,6 +28,7 @@ default :
     build_dir : $APPLICATION.workdir + $VARS.sep + 'BUILD' + $VARS.sep + $name
     properties:
     {
+        incremental : "yes"
         has_salome_gui : "yes"
         is_SALOME_module : "yes"
         is_SALOME_product: "yes"
@@ -70,6 +71,11 @@ default_FD44 :
         is_SALOME_product: "yes"
     }
     patches : ['ADAO_INTERFACE-PyObjectRAII-FD44.patch']
+}
+
+version_V9_16_0_macOS :
+{
+    patches : [ "ADAO_INTERFACE.macos.arm64.patch" ]
 }
 
 version_V9_16_0_FD44 :

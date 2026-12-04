@@ -37,3 +37,8 @@ default :
        is_SALOME_product: "yes"
     }
 }
+
+version_V9_16_0_macOS :
+{
+    patches : ["COMPONENT.macos.arm64.patch"]
+}

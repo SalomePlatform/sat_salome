@@ -32,3 +32,8 @@ default_win:
 {
     depend : ["Python", "pthreads"]
 }
+
+version_V9_16_0_macOS:
+{
+    patches : [ "SALOMEBOOTSTRAP-macOS.patch"]
+}
