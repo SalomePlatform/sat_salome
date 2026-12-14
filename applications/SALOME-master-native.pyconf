@@ -157,6 +157,7 @@ APPLICATION :
         rkCommon : '1.7.0'
         rich : '13.7.1'
         root: '6.28.10'
+        salome_agent_gui : 'master'
         scipy : 'native'
         scikit_learn : 'native' # 1.2.2/1.0
         scotch : {tag: '6.1.2', section: 'version_6_1_2_MPI', hpc: 'yes', base: 'no'}
@@ -342,7 +343,7 @@ __overwrite__ :
     #
     {
         __condition__ : "VARS.dist in ['DB11']"
-        'APPLICATION.rm_products'               : ['nose_py3','assimulo']
+        'APPLICATION.rm_products'               : ['nose_py3','assimulo', 'salome_agent_gui']
         'APPLICATION.products.cminpack'         : 'native'
         'APPLICATION.products.rich'             : 'native'
         'APPLICATION.products.opencv'           : '3.2.0'
