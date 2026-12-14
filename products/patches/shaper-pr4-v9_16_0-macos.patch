@@ -27,6 +27,22 @@ index 0b0e58f7..aebf2236 100644
          FILE(TO_CMAKE_PATH $ENV{LIBXML2_ROOT_DIR}/include/libxml2 LIBXML2_INCLUDE_DIR)
      ENDIF()
  ENDIF()
+diff --git a/src/CollectionPlugin/CollectionPlugin_WidgetField.cpp b/src/CollectionPlugin/CollectionPlugin_WidgetField.cpp
+index aa4117b5..96c41ff3 100644
+--- a/src/CollectionPlugin/CollectionPlugin_WidgetField.cpp
++++ b/src/CollectionPlugin/CollectionPlugin_WidgetField.cpp
+@@ -134,6 +134,11 @@ ModuleBase_WidgetSelector(theParent, theWorkshop, theData), myHeaderEditor(0),
+   // Types definition controls
+   QWidget* aTypesWgt = new QWidget(this);
+   QFormLayout* aTypesLayout = new QFormLayout(aTypesWgt);
++#ifdef __APPLE__
++  // the native macOS style keeps the fields at their size hint
++  // (FieldsStayAtSizeHint): let them fill the panel as on Linux
++  aTypesLayout->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
++#endif
+   aTypesLayout->setContentsMargins(0, 0, 0, 0);
+   aMainLayout->addWidget(aTypesWgt);
+ 
 diff --git a/src/Config/Config_Common.cpp b/src/Config/Config_Common.cpp
 index 9d14fb8a..9a0452f2 100644
 --- a/src/Config/Config_Common.cpp
@@ -112,6 +128,189 @@ index 31df075d..a8d82646 100644
      #else
      anErrorMsg += ": " + std::string(dlerror());
      #endif
+diff --git a/src/ModuleBase/ModuleBase_ParamSpinBox.cpp b/src/ModuleBase/ModuleBase_ParamSpinBox.cpp
+index 7129ea9f..45251df3 100644
+--- a/src/ModuleBase/ModuleBase_ParamSpinBox.cpp
++++ b/src/ModuleBase/ModuleBase_ParamSpinBox.cpp
+@@ -34,6 +34,12 @@
+ #include <iostream>
+ #include <cfloat>
+ 
++#ifdef __APPLE__
++#include <QFontMetrics>
++#include <QStyle>
++#include <QStyleOption>
++#endif
++
+ 
+ bool isVariableSymbol(const QChar& theChar) {
+   if (theChar.isLetterOrNumber())
+@@ -76,6 +82,37 @@ ModuleBase_ParamSpinBox::ModuleBase_ParamSpinBox(QWidget* theParent, int thePrec
+   myValidator->setDecimals(thePrecision);
+ }
+ 
++#ifdef __APPLE__
++/*!
++ \brief Size hint of the spin box (macOS).
++
++ QAbstractSpinBox::sizeHint() measures the text of its private minimum and
++ maximum values. This class keeps its values in the line edit, so that text
++ is empty and the hint is only a few pixels wide. On Linux and Windows the
++ form layouts stretch the field anyway (QFormLayout::AllNonFixedFieldsGrow);
++ the native macOS style keeps the fields at their size hint
++ (QFormLayout::FieldsStayAtSizeHint), hence tiny input fields.
++ The hint is widened to hold a value such as "-123456.123456".
++*/
++QSize ModuleBase_ParamSpinBox::sizeHint() const
++{
++  QSize aHint = QAbstractSpinBox::sizeHint();
++
++  const int aDecimals = qBound(0, decimals(), 6);
++  QString aSample = QString("-") + QString(6, '0');
++  if (aDecimals > 0)
++    aSample += QString(".") + QString(aDecimals, '0');
++
++  const QFontMetrics aMetrics(fontMetrics());
++  const QSize aContents(aMetrics.horizontalAdvance(aSample) + 2, // + cursor
++                        lineEdit()->sizeHint().height());
++  QStyleOptionSpinBox anOption;
++  initStyleOption(&anOption);
++  return aHint.expandedTo(
++    style()->sizeFromContents(QStyle::CT_SpinBox, &anOption, aContents, this));
++}
++#endif
++
+ void ModuleBase_ParamSpinBox::setCompletionList(QStringList& theList)
+ {
+   theList.removeDuplicates();
+diff --git a/src/ModuleBase/ModuleBase_ParamSpinBox.h b/src/ModuleBase/ModuleBase_ParamSpinBox.h
+index e864724f..1ccb0ceb 100644
+--- a/src/ModuleBase/ModuleBase_ParamSpinBox.h
++++ b/src/ModuleBase/ModuleBase_ParamSpinBox.h
+@@ -59,6 +59,11 @@ public:
+ 
+   virtual void stepBy(int);
+ 
++#ifdef __APPLE__
++  /// Size hint wide enough for a value or a short expression (see the .cpp)
++  virtual QSize sizeHint() const;
++#endif
++
+ //  virtual double valueFromText(const QString&) const;
+ //  virtual QString textFromValue (double value) const;
+ 
+diff --git a/src/ModuleBase/ModuleBase_WidgetDoubleValue.cpp b/src/ModuleBase/ModuleBase_WidgetDoubleValue.cpp
+index 34300070..51d8f321 100644
+--- a/src/ModuleBase/ModuleBase_WidgetDoubleValue.cpp
++++ b/src/ModuleBase/ModuleBase_WidgetDoubleValue.cpp
+@@ -58,6 +58,11 @@ ModuleBase_WidgetDoubleValue::ModuleBase_WidgetDoubleValue(QWidget* theParent,
+     : ModuleBase_ModelWidget(theParent, theData), myHasDefault(false)
+ {
+   QFormLayout* aControlLay = new QFormLayout(this);
++#ifdef __APPLE__
++  // the native macOS style keeps the fields at their size hint
++  // (FieldsStayAtSizeHint): let them fill the panel as on Linux
++  aControlLay->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
++#endif
+   ModuleBase_Tools::adjustMargins(aControlLay);
+ 
+   QString aLabelText = translate(theData->widgetLabel());
+diff --git a/src/ModuleBase/ModuleBase_WidgetFeatureSelector.cpp b/src/ModuleBase/ModuleBase_WidgetFeatureSelector.cpp
+index 3258bef4..f8b96ec5 100644
+--- a/src/ModuleBase/ModuleBase_WidgetFeatureSelector.cpp
++++ b/src/ModuleBase/ModuleBase_WidgetFeatureSelector.cpp
+@@ -69,6 +69,11 @@ ModuleBase_WidgetFeatureSelector::ModuleBase_WidgetFeatureSelector(QWidget* theP
+ : ModuleBase_WidgetValidated(theParent, theWorkshop, theData)
+ {
+   QFormLayout* aLayout = new QFormLayout(this);
++#ifdef __APPLE__
++  // the native macOS style keeps the fields at their size hint
++  // (FieldsStayAtSizeHint): let them fill the panel as on Linux
++  aLayout->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
++#endif
+   ModuleBase_Tools::adjustMargins(aLayout);
+ 
+   QString aLabelText = translate(theData->widgetLabel());
+diff --git a/src/ModuleBase/ModuleBase_WidgetIntValue.cpp b/src/ModuleBase/ModuleBase_WidgetIntValue.cpp
+index c74e0b66..3e0125d7 100644
+--- a/src/ModuleBase/ModuleBase_WidgetIntValue.cpp
++++ b/src/ModuleBase/ModuleBase_WidgetIntValue.cpp
+@@ -54,6 +54,11 @@ ModuleBase_WidgetIntValue::ModuleBase_WidgetIntValue(QWidget* theParent,
+ : ModuleBase_ModelWidget(theParent, theData), myHasDefault(false)
+ {
+   QFormLayout* aControlLay = new QFormLayout(this);
++#ifdef __APPLE__
++  // the native macOS style keeps the fields at their size hint
++  // (FieldsStayAtSizeHint): let them fill the panel as on Linux
++  aControlLay->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
++#endif
+   ModuleBase_Tools::adjustMargins(aControlLay);
+ 
+   QString aLabelText = translate(theData->widgetLabel());
+diff --git a/src/ModuleBase/ModuleBase_WidgetLineEdit.cpp b/src/ModuleBase/ModuleBase_WidgetLineEdit.cpp
+index bb74aca1..735bf55f 100644
+--- a/src/ModuleBase/ModuleBase_WidgetLineEdit.cpp
++++ b/src/ModuleBase/ModuleBase_WidgetLineEdit.cpp
+@@ -92,6 +92,11 @@ ModuleBase_WidgetLineEdit::ModuleBase_WidgetLineEdit(QWidget* theParent,
+ : ModuleBase_ModelWidget(theParent, theData)
+ {
+   QFormLayout* aMainLay = new QFormLayout(this);
++#ifdef __APPLE__
++  // the native macOS style keeps the fields at their size hint
++  // (FieldsStayAtSizeHint): let them fill the panel as on Linux
++  aMainLay->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
++#endif
+   ModuleBase_Tools::adjustMargins(aMainLay);
+   QString aLabelText = translate(theData->widgetLabel());
+   QString aLabelIcon = QString::fromStdString(theData->widgetIcon());
+diff --git a/src/ModuleBase/ModuleBase_WidgetPointInput.cpp b/src/ModuleBase/ModuleBase_WidgetPointInput.cpp
+index 3af78621..aa5767ec 100644
+--- a/src/ModuleBase/ModuleBase_WidgetPointInput.cpp
++++ b/src/ModuleBase/ModuleBase_WidgetPointInput.cpp
+@@ -56,6 +56,11 @@ ModuleBase_WidgetPointInput::ModuleBase_WidgetPointInput(QWidget* theParent,
+     }
+   }
+   QFormLayout* aMainlayout = new QFormLayout(this);
++#ifdef __APPLE__
++  // the native macOS style keeps the fields at their size hint
++  // (FieldsStayAtSizeHint): let them fill the panel as on Linux
++  aMainlayout->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
++#endif
+   ModuleBase_Tools::adjustMargins(aMainlayout);
+ 
+   myXSpin = new ModuleBase_ParamSpinBox(this);
+diff --git a/src/ModuleBase/ModuleBase_WidgetRadiobox.cpp b/src/ModuleBase/ModuleBase_WidgetRadiobox.cpp
+index 6b5df296..069743f4 100644
+--- a/src/ModuleBase/ModuleBase_WidgetRadiobox.cpp
++++ b/src/ModuleBase/ModuleBase_WidgetRadiobox.cpp
+@@ -32,6 +32,11 @@ ModuleBase_WidgetRadiobox::ModuleBase_WidgetRadiobox(QWidget* theParent,
+   : ModuleBase_PagedContainer(theParent, theData)
+ {
+   myLayout = new QFormLayout(this);
++#ifdef __APPLE__
++  // the native macOS style keeps the fields at their size hint
++  // (FieldsStayAtSizeHint): let them fill the panel as on Linux
++  myLayout->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
++#endif
+   ModuleBase_Tools::adjustMargins(myLayout);
+   myGroup = new QButtonGroup(this);
+   myGroup->setExclusive(true);
+diff --git a/src/ModuleBase/ModuleBase_WidgetShapeSelector.cpp b/src/ModuleBase/ModuleBase_WidgetShapeSelector.cpp
+index c518b4ae..0315bd0c 100644
+--- a/src/ModuleBase/ModuleBase_WidgetShapeSelector.cpp
++++ b/src/ModuleBase/ModuleBase_WidgetShapeSelector.cpp
+@@ -84,6 +84,11 @@ ModuleBase_WidgetShapeSelector::ModuleBase_WidgetShapeSelector(QWidget* theParen
+ : ModuleBase_WidgetSelector(theParent, theWorkshop, theData)
+ {
+   QFormLayout* aLayout = new QFormLayout(this);
++#ifdef __APPLE__
++  // the native macOS style keeps the fields at their size hint
++  // (FieldsStayAtSizeHint): let them fill the panel as on Linux
++  aLayout->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
++#endif
+   ModuleBase_Tools::adjustMargins(aLayout);
+ 
+   QString aLabelText = translate(theData->widgetLabel());
 diff --git a/src/SketcherPrs/CMakeLists.txt b/src/SketcherPrs/CMakeLists.txt
 index ba8a7a86..e8ea8dce 100644
 --- a/src/SketcherPrs/CMakeLists.txt
@@ -139,7 +338,7 @@ index 68388dea..cbebb421 100644
      SET(PROJECT_LIBRARIES ${PROJECT_LIBRARIES} GL)
  ENDIF()
 diff --git a/src/XGUI/XGUI_Workshop.cpp b/src/XGUI/XGUI_Workshop.cpp
-index 92647041..f4155770 100644
+index 92647041..76f8b0c8 100644
 --- a/src/XGUI/XGUI_Workshop.cpp
 +++ b/src/XGUI/XGUI_Workshop.cpp
 @@ -1505,9 +1505,25 @@ ModuleBase_IModule* XGUI_Workshop::loadModule(const QString& theModule)
@@ -168,3 +367,15 @@ index 92647041..f4155770 100644
      crtInst = (CREATE_FUNC)dlsym( modLib, CREATE_MODULE );
      if ( !crtInst ) {
        err = QString( "Failed to find function %1. %2" ).arg( CREATE_MODULE ).arg( dlerror() );
+@@ -3649,6 +3665,11 @@ void XGUI_Workshop::changeIsoLines(const QObjectPtrList& theObjects)
+ 
+   QWidget* aIsosWgt = new QWidget(&aDlg);
+   QFormLayout* aLayout = new QFormLayout(aIsosWgt);
++#ifdef __APPLE__
++  // the native macOS style keeps the fields at their size hint
++  // (FieldsStayAtSizeHint): let them fill the panel as on Linux
++  aLayout->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
++#endif
+   ModuleBase_Tools::adjustMargins(aLayout);
+   aDlg.setContent(aIsosWgt);
+ 
