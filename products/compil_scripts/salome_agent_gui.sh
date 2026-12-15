@@ -15,13 +15,16 @@ source ${PRODUCT_INSTALL}/bin/activate
 PIP_CACHE=${BUILD_DIR}_pipcache
 rm -rf ${BUILD_DIR}
 mkdir -p ${BUILD_DIR} ${PIP_CACHE}
-tar -C ${SOURCE_DIR} --exclude=.git --exclude=./build --exclude=./salome-agent/build \
-    --exclude='*.egg-info' -cf - . | tar -C ${BUILD_DIR} -xf -
+find "${BUILD_DIR}" -mindepth 1 -delete
+cd "${BUILD_DIR}"
+tar -C "${SOURCE_DIR}" --exclude=.git \
+    --exclude=./build \
+    --exclude=./salome-agent/build \
+    --exclude='*.egg-info' -cf - . | tar -C "${BUILD_DIR}" -xf -
 if [ $? -ne 0 ]; then
     echo "FATAL: could not copy the sources to ${BUILD_DIR}"
     exit 1
 fi
-cd ${BUILD_DIR}
 # constraints.txt pins every dependency to the versions the tests ran with, so
 # a clean install gets the same set each time instead of whatever PyPI resolves.
 CONSTRAINTS=""
