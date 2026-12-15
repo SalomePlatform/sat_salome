@@ -439,7 +439,7 @@ index f48f818..04bd654 100644
    return lib;
  }
 diff --git a/src/SUITApp/SUITApp.cxx b/src/SUITApp/SUITApp.cxx
-index 4fc34a2..005d18d 100644
+index 4fc34a2..e7315b3 100644
 --- a/src/SUITApp/SUITApp.cxx
 +++ b/src/SUITApp/SUITApp.cxx
 @@ -33,6 +33,9 @@
@@ -452,13 +452,15 @@ index 4fc34a2..005d18d 100644
  #include "QtxSplash.h"
  
  #include <QDir>
-@@ -221,6 +224,11 @@ int main( int argc, char* argv[] )
+@@ -221,6 +224,13 @@ int main( int argc, char* argv[] )
    // Note: QApplication forces setting locale LC_ALL to system one: setlocale(LC_ALL, "").
    SUITApp_Application app( argc, argv );
  
 +#ifdef __APPLE__
 +  // Fix the geometry / clickable area of the native macOS widgets
 +  Style_MacProxy::install();
++  if (qgetenv( "SALOME_MACOS_NATIVE_MENUBAR" ).isEmpty())
++      QCoreApplication::setAttribute( Qt::AA_DontUseNativeMenuBar );
 +#endif // __APPLE__
 +
    // Initialize Python (if necessary)
@@ -499,7 +501,7 @@ index 477da71..82a9632 100644
    if( aFrameBuffer.init( aWidth, aHeight ) )
    {
 diff --git a/src/Session/SALOME_Session_Server.cxx b/src/Session/SALOME_Session_Server.cxx
-index 650489b..a4651a4 100644
+index 650489b..99aaa13 100644
 --- a/src/Session/SALOME_Session_Server.cxx
 +++ b/src/Session/SALOME_Session_Server.cxx
 @@ -49,6 +49,9 @@
@@ -512,13 +514,15 @@ index 650489b..a4651a4 100644
  #include "SUIT_Application.h"
  #include "SUIT_Desktop.h"
  #include "SUIT_ExceptionHandler.h"
-@@ -519,6 +522,11 @@ int AbstractGUIAppMain(int argc, char **argv)
+@@ -519,6 +522,13 @@ int AbstractGUIAppMain(int argc, char **argv)
    SetArgcArgv(argc,argv);
    Application app(argc, argv);
  
 +#ifdef __APPLE__
 +  // Fix the geometry / clickable area of the native macOS widgets
 +  Style_MacProxy::install();
++  if (qgetenv( "SALOME_MACOS_NATIVE_MENUBAR" ).isEmpty())
++      QCoreApplication::setAttribute( Qt::AA_DontUseNativeMenuBar );
 +#endif // __APPLE__
 +
  #ifdef WIN32

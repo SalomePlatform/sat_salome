@@ -122,6 +122,25 @@ index 0000000..c5e0dd1
 +list(LENGTH _dot_files _n)
 +message(STATUS "set_dot_permissions: ${_n} .dot file(s) set to ${DOT_FILE_PERMISSIONS}")
 +
+diff --git a/src/PVGUI/PVGUI_Module.cxx b/src/PVGUI/PVGUI_Module.cxx
+index 1b65b6b..d94bbcc 100644
+--- a/src/PVGUI/PVGUI_Module.cxx
++++ b/src/PVGUI/PVGUI_Module.cxx
+@@ -311,6 +311,14 @@ void PVGUI_Module::initialize( CAM_Application* app )
+   QShortcut *ctrlSpace = new QShortcut(Qt::CTRL + Qt::Key_Space, aDesktop);
+   QObject::connect(ctrlSpace, SIGNAL(activated()),
+     pqApplicationCore::instance(), SLOT(quickLaunch()));
++#ifdef __APPLE__
++  // macOS: Qt::CTRL is the Command key and Command+Space is taken by
++  // Spotlight (Control+Space switches the input source): the quick launch
++  // is also bound to Option+Space.
++  QShortcut *altSpace = new QShortcut(Qt::ALT + Qt::Key_Space, aDesktop);
++  QObject::connect(altSpace, SIGNAL(activated()),
++    pqApplicationCore::instance(), SLOT(quickLaunch()));
++#endif
+ 
+   // Find Plugin Dock Widgets
+   QList<QDockWidget*> currentDocks = aDesktop->findChildren<QDockWidget*>();
 diff --git a/src/Plugins/DevelopedSurface/plugin/DevelopedSurfaceModule/VTKMEDTraits.hxx b/src/Plugins/DevelopedSurface/plugin/DevelopedSurfaceModule/VTKMEDTraits.hxx
 index 2d79f18..40eb64c 100644
 --- a/src/Plugins/DevelopedSurface/plugin/DevelopedSurfaceModule/VTKMEDTraits.hxx
