@@ -123,13 +123,13 @@ index 0000000..c5e0dd1
 +message(STATUS "set_dot_permissions: ${_n} .dot file(s) set to ${DOT_FILE_PERMISSIONS}")
 +
 diff --git a/src/PVGUI/PVGUI_Module.cxx b/src/PVGUI/PVGUI_Module.cxx
-index 1b65b6b..d94bbcc 100644
+index 1b65b6b..1ed7cab 100644
 --- a/src/PVGUI/PVGUI_Module.cxx
 +++ b/src/PVGUI/PVGUI_Module.cxx
-@@ -311,6 +311,14 @@ void PVGUI_Module::initialize( CAM_Application* app )
-   QShortcut *ctrlSpace = new QShortcut(Qt::CTRL + Qt::Key_Space, aDesktop);
-   QObject::connect(ctrlSpace, SIGNAL(activated()),
-     pqApplicationCore::instance(), SLOT(quickLaunch()));
+@@ -308,9 +308,18 @@ void PVGUI_Module::initialize( CAM_Application* app )
+   QList<QMenu*> activeMenus = aDesktop->findChildren<QMenu*>();
+ 
+   // Setup quick-launch shortcuts.
 +#ifdef __APPLE__
 +  // macOS: Qt::CTRL is the Command key and Command+Space is taken by
 +  // Spotlight (Control+Space switches the input source): the quick launch
@@ -137,6 +137,10 @@ index 1b65b6b..d94bbcc 100644
 +  QShortcut *altSpace = new QShortcut(Qt::ALT + Qt::Key_Space, aDesktop);
 +  QObject::connect(altSpace, SIGNAL(activated()),
 +    pqApplicationCore::instance(), SLOT(quickLaunch()));
++#else
+   QShortcut *ctrlSpace = new QShortcut(Qt::CTRL + Qt::Key_Space, aDesktop);
+   QObject::connect(ctrlSpace, SIGNAL(activated()),
+     pqApplicationCore::instance(), SLOT(quickLaunch()));
 +#endif
  
    // Find Plugin Dock Widgets
