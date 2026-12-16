@@ -379,3 +379,42 @@ index 92647041..76f8b0c8 100644
    ModuleBase_Tools::adjustMargins(aLayout);
    aDlg.setContent(aIsosWgt);
  
+diff --git a/test.hdfs/testme.py b/test.hdfs/testme.py
+index 85d52462..fa97a863 100644
+--- a/test.hdfs/testme.py
++++ b/test.hdfs/testme.py
+@@ -52,15 +52,29 @@ if __name__ == '__main__':
+   cmd= [runSalome , "--modules", "SHAPER,GEOM,SHAPERSTUDY", "--gui", "--splash", "0", test_hdfpy, "args:" + hdffile + "," + testdatafile + "," + testlogfile]
+   if platform.system() == "Windows" :
+     cmd = ["python3", *cmd]
+-  proc = subprocess.Popen(cmd)
++  if sys.platform == 'darwin':
++    # macOS: python started directly (the shebang goes through /usr/bin/env, which loses DYLD_* with SIP),
++    # in its own process group; PIDs of the sessions already registered on the port, to kill only this one
++    import salome_macos, salome_utils
++    port = salome_utils.getPortNumber()
++    pidsBefore = salome_macos.getSessionPids(port)
++    proc = subprocess.Popen([sys.executable, *cmd], start_new_session=True)
++  else:
++    proc = subprocess.Popen(cmd)
+   try:
+     proc.communicate(timeout = testTimeout)
+   except subprocess.TimeoutExpired:
+     isOk = False
+-    import salome_utils
+-    port = salome_utils.getPortNumber()
+-    import killSalomeWithPort
+-    killSalomeWithPort.killMyPort(port)
++    if sys.platform == 'darwin':
++      # macOS: killMyPort(port) would kill all the sessions sharing the pidict file of the port
++      import killSalomeWithPort
++      killSalomeWithPort.killProcessSSL(port, sorted(salome_macos.getSessionPids(port) - pidsBefore))
++      salome_macos.killProcessGroup(proc)
++    else:
++      import salome_utils
++      port = salome_utils.getPortNumber()
++      import killSalomeWithPort
++      killSalomeWithPort.killMyPort(port)
+     error = "Killed by CPU limit."
+ 
+   assert isOk, "Test failed. {}".format(error)
