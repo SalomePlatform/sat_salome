@@ -1,0 +1,93 @@
+diff --git a/idl/CMakeLists.txt b/idl/CMakeLists.txt
+index 17e0a43..ffa1420 100644
+--- a/idl/CMakeLists.txt
++++ b/idl/CMakeLists.txt
+@@ -36,6 +36,11 @@ SET(_idl_include_dirs
+ SET(_idl_link_flags
+   ${KERNEL_SalomeIDLKernel}
+ )
++IF(APPLE)
++  # macOS: dylibs must resolve all their symbols at link time, the
++  # SHAPERSTUDY stubs use the GEOM ones
++  LIST(APPEND _idl_link_flags ${GEOM_SalomeIDLGEOM})
++ENDIF()
+ 
+ OMNIORB_ADD_MODULE(SalomeIDLSHAPERSTUDY "${SalomeIDLSHAPERSTUDY_IDLSOURCES}" "${_idl_include_dirs}" "${_idl_link_flags}")
+ INSTALL(TARGETS SalomeIDLSHAPERSTUDY EXPORT ${PROJECT_NAME}TargetGroup DESTINATION ${SALOME_INSTALL_LIBS})
+diff --git a/src/SWIG/CMakeLists.txt b/src/SWIG/CMakeLists.txt
+index 9badcf1..af9db66 100644
+--- a/src/SWIG/CMakeLists.txt
++++ b/src/SWIG/CMakeLists.txt
+@@ -86,6 +86,12 @@ IF(WIN32)
+   SET_TARGET_PROPERTIES(_StudyData_Swig PROPERTIES DEBUG_OUTPUT_NAME _StudyData_Swig_d)
+ ENDIF(WIN32)
+ 
++IF(APPLE)
++  # Python extension module: symbols resolved at load time
++  SET_TARGET_PROPERTIES(_StudyData_Swig PROPERTIES SUFFIX ".so")
++  SET_PROPERTY(TARGET _StudyData_Swig APPEND_STRING PROPERTY LINK_FLAGS " -undefined dynamic_lookup")
++ENDIF(APPLE)
++
+ INSTALL(TARGETS _StudyData_Swig DESTINATION ${SALOME_INSTALL_LIBS})
+ 
+ INSTALL(FILES ${StudyData_Swig_HEADERS} DESTINATION ${SALOME_INSTALL_HEADERS})
+diff --git a/src/SWIG/StudyData_Swig.i b/src/SWIG/StudyData_Swig.i
+index f52f3c3..e012449 100644
+--- a/src/SWIG/StudyData_Swig.i
++++ b/src/SWIG/StudyData_Swig.i
+@@ -28,6 +28,10 @@
+ #include <Standard_ErrorHandler.hxx>
+ #include <stdexcept>
+ 
++#if defined(__APPLE__)
++#include <cstring>
++#endif
++
+ static PyObject* setOCCException(Standard_Failure& ex)
+ {
+   std::string msg(ex.DynamicType()->Name());
+diff --git a/src/StudyData/CMakeLists.txt b/src/StudyData/CMakeLists.txt
+index cbdf78c..10c45ec 100644
+--- a/src/StudyData/CMakeLists.txt
++++ b/src/StudyData/CMakeLists.txt
+@@ -31,11 +31,25 @@ ADD_DEFINITIONS(
+ )
+ 
+ # libraries to link to
+-SET(_link_LIBRARIES
+-  SalomeIDLGEOM
+-  ${OpenCASCADE_ModelingAlgorithms_LIBRARIES}
+-  ${LIB_XAOShaper}
+-)
++SET(_link_LIBRARIES)
++IF(APPLE)
++    SET(_link_LIBRARIES
++      SalomeIDLGEOM
++      ${KERNEL_SalomeIDLKernel}
++      ${OMNIORB_LIBRARIES}
++      ${OpenCASCADE_FoundationClasses_LIBRARIES}
++      ${OpenCASCADE_ModelingData_LIBRARIES}
++      ${OpenCASCADE_ModelingAlgorithms_LIBRARIES}
++      ${LIB_XAOShaper}
++    )
++ELSE()
++    SET(_link_LIBRARIES
++      SalomeIDLGEOM
++      ${OpenCASCADE_ModelingAlgorithms_LIBRARIES}
++      ${LIB_XAOShaper}
++    )
++ENDIF()
++
+ 
+ # --- headers ---
+ 
+@@ -63,7 +77,8 @@ ADD_LIBRARY(StudyData ${STUDYDATA_HEADERS} ${STUDYDATA_SOURCES})
+ #  TARGET_COMPILE_OPTIONS(SudyData PRIVATE /bigobj) 
+ #ENDIF(WIN32)
+ 
+-TARGET_LINK_LIBRARIES(StudyData ${_link_LIBRARIES} )
++TARGET_LINK_LIBRARIES(StudyData ${_link_LIBRARIES})
++
+ INSTALL(TARGETS StudyData EXPORT ${PROJECT_NAME}TargetGroup DESTINATION ${SALOME_INSTALL_LIBS})
+ 
+ INSTALL(FILES ${STUDYDATA_HEADERS} DESTINATION ${SALOME_INSTALL_HEADERS})

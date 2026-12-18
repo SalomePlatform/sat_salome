@@ -1,0 +1,163 @@
+diff --git a/bin/homard_setenv.py b/bin/homard_setenv.py
+index 97644d6..ca1c9a8 100644
+--- a/bin/homard_setenv.py
++++ b/bin/homard_setenv.py
+@@ -31,3 +31,7 @@ def set_env(args): # pragma pylint: disable=unused-argument
+     if os.getenv('HOMARD_ROOT_DIR'):
+         os.environ['HOMARD_REP_EXE'] = osp.join(os.getenv('HOMARD_ROOT_DIR'), 'bin', 'salome')
+         os.environ['HOMARD_EXE'] = 'homard'
++        import sys
++        if sys.platform == 'darwin':
++            # bin/salome/homard is the HOMARD stubs package (case-insensitive file system)
++            os.environ['HOMARD_EXE'] = 'homard.exe'
+diff --git a/src/HOMARD/HomardDriver.cxx b/src/HOMARD/HomardDriver.cxx
+index 298e65f..25b5534 100644
+--- a/src/HOMARD/HomardDriver.cxx
++++ b/src/HOMARD/HomardDriver.cxx
+@@ -52,6 +52,20 @@ HomardDriver::HomardDriver(const std::string siter, const std::string siterp1):
+ // Memorisation du nom complet de l'executable HOMARD
+ #ifndef _WIN32
+   _HOMARD_Exec = dir + "/" + executable ;
++#if defined(__APPLE__)
++  // macOS: case-insensitive file system, <dir>/homard is the HOMARD package of
++  // the IDL Python stubs; the executable is installed as homard.exe. HOMARD_EXE
++  // may still say "homard" (environment written by sat)
++  {
++    struct stat aStat;
++    if ( stat( _HOMARD_Exec.c_str(), &aStat ) != 0 || S_ISDIR( aStat.st_mode ) )
++    {
++      std::string anExe = dir + "/homard.exe";
++      if ( stat( anExe.c_str(), &aStat ) == 0 && S_ISREG( aStat.st_mode ) )
++        _HOMARD_Exec = anExe;
++    }
++  }
++#endif
+ #else
+   _HOMARD_Exec = dir + "\\" + executable ;
+ #endif
+diff --git a/src/tests/Test/CTestTestfileInstall.cmake b/src/tests/Test/CTestTestfileInstall.cmake
+index 464b641..4661422 100644
+--- a/src/tests/Test/CTestTestfileInstall.cmake
++++ b/src/tests/Test/CTestTestfileInstall.cmake
+@@ -30,7 +30,6 @@ test_1
+ test_2
+ test_3
+ test_4
+-test_6
+ tutorial_1
+ tutorial_2
+ tutorial_3
+@@ -46,7 +45,6 @@ test_2
+ test_3
+ test_4
+ test_5
+-test_6
+ tutorial_1
+ tutorial_2
+ tutorial_3
+@@ -57,8 +55,18 @@ test_2d_1d_mesh
+ )
+ ENDIF (WIN32)
+ 
++SET(HOMARD_TEST_FILES_MG
++test_6
++)
++
+ FOREACH(tfile ${HOMARD_TEST_FILES})
+   SET(TEST_NAME HOMARD_${tfile})
+   ADD_TEST(${TEST_NAME} python ${PYTHON_TEST_DRIVER} ${TIMEOUT} ${tfile}.py)
+   SET_TESTS_PROPERTIES(${TEST_NAME} PROPERTIES LABELS "${COMPONENT_NAME}")
+ ENDFOREACH()
++
++FOREACH(tfile ${HOMARD_TEST_FILES_MG})
++  SET(TEST_NAME HOMARD_${tfile})
++  ADD_TEST(${TEST_NAME} python ${PYTHON_TEST_DRIVER} ${TIMEOUT} ${tfile}.py)
++  SET_TESTS_PROPERTIES(${TEST_NAME} PROPERTIES LABELS "${COMPONENT_NAME};MG")
++ENDFOREACH()
+diff --git a/src/tests/Test/test_util.py b/src/tests/Test/test_util.py
+index 11f83db..064669c 100755
+--- a/src/tests/Test/test_util.py
++++ b/src/tests/Test/test_util.py
+@@ -368,6 +368,12 @@ Entrées :
+       HOMARD_EXE  = os.environ["HOMARD_EXE"]
+ #
+     homard_exe = os.path.join(HOMARD_REP_EXE, HOMARD_EXE)
++    import sys
++    if sys.platform == "darwin" and not os.path.isfile(homard_exe) :
++      # macOS: <rep>/homard is the HOMARD stubs package (case-insensitive file
++      # system), the executable is installed as homard.exe
++      if os.path.isfile(os.path.join(HOMARD_REP_EXE, "homard.exe")) :
++        homard_exe = os.path.join(HOMARD_REP_EXE, "homard.exe")
+     if verbose :
+       ligne = "homard_exe = %s" % homard_exe
+       print(ligne)
+diff --git a/src/tool/CMakeLists.txt b/src/tool/CMakeLists.txt
+index d329268..2ff829a 100644
+--- a/src/tool/CMakeLists.txt
++++ b/src/tool/CMakeLists.txt
+@@ -99,4 +99,10 @@ IF (WIN32)
+ ENDIF (WIN32)
+ 
+ TARGET_LINK_LIBRARIES(homard ${_HT_libs} ${_link_LIBRARIES})
++IF(APPLE)
++  # macOS file systems are case-insensitive: bin/salome/homard is the HOMARD
++  # package of the IDL Python stubs (installed in bin/salome on APPLE), so the
++  # executable gets another name (see HOMARD_EXE in homard_setenv.py)
++  SET_TARGET_PROPERTIES(homard PROPERTIES OUTPUT_NAME "homard.exe")
++ENDIF()
+ INSTALL(TARGETS homard EXPORT ${PROJECT_NAME}TargetGroup DESTINATION ${SALOME_INSTALL_BINS})
+diff --git a/src/tool/Dependance_Machine/dmalmc.c b/src/tool/Dependance_Machine/dmalmc.c
+index 93fd32e..b6c133b 100644
+--- a/src/tool/Dependance_Machine/dmalmc.c
++++ b/src/tool/Dependance_Machine/dmalmc.c
+@@ -34,7 +34,9 @@
+ #include "FC.h"
+ #include <stdlib.h>
+ #include <stdio.h>
++#if !defined(__APPLE__)
+ #include <malloc.h>
++#endif
+ 
+ /* %%%%%%%%%%%%%%%%% début de zone à préprocesser %%%%%%%%%%%%%%%%%% */
+ #ifdef _POSIX
+diff --git a/src/tool/Dependance_Machine/dmlibc.c b/src/tool/Dependance_Machine/dmlibc.c
+index ad713ff..0ec81aa 100644
+--- a/src/tool/Dependance_Machine/dmlibc.c
++++ b/src/tool/Dependance_Machine/dmlibc.c
+@@ -21,7 +21,9 @@
+ #include "dmport.h"
+ #include "FC.h"
+ #include <stdlib.h>
++#if !defined(__APPLE__)
+ #include <malloc.h>
++#endif
+ 
+ /* %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%% */
+ /*   Libération de la mémoire associée à malloc                      */
+diff --git a/src/tool/Dependance_Machine/dmport.h b/src/tool/Dependance_Machine/dmport.h
+index 2fcb832..c1be5ef 100644
+--- a/src/tool/Dependance_Machine/dmport.h
++++ b/src/tool/Dependance_Machine/dmport.h
+@@ -6,7 +6,7 @@
+ #ifndef dmport_h
+ #define dmport_h
+ 
+-#if defined(__unix__)
++#if defined(__unix__) || defined(__APPLE__)
+ #define _POSIX
+ #warning "-------- definition de _POSIX --------"
+ #endif
+diff --git a/src/tool/Dependance_Machine/dmralc.c b/src/tool/Dependance_Machine/dmralc.c
+index 777e657..9106f75 100644
+--- a/src/tool/Dependance_Machine/dmralc.c
++++ b/src/tool/Dependance_Machine/dmralc.c
+@@ -21,7 +21,9 @@
+ #include "dmport.h"
+ #include "FC.h"
+ #include <stdlib.h>
++#if !defined(__APPLE__)
+ #include <malloc.h>
++#endif
+ 
+ /* %%%%%%%%%%%%%%%%% début de zone à préprocesser %%%%%%%%%%%%%%%%%% */
+ #ifdef _POSIX

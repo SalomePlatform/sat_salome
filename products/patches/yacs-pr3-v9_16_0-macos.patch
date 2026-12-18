@@ -1,0 +1,508 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index e0513fa..53dec64 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -243,6 +243,16 @@ ELSE(SALOME_YACS_USE_KERNEL)
+   SET(SALOME_INSTALL_DOC share/doc/salome CACHE PATH "Install path: SALOME documentation")
+ ENDIF(SALOME_YACS_USE_KERNEL)
+ 
++IF(APPLE)
++  # SalomeKERNELConfig.cmake defines SALOME_INSTALL_CMAKE_LOCAL as a normal
++  # variable (adm_local/cmake_files). With policy CMP0126 OLD, SET(... CACHE)
++  # only removes it when the cache entry is created, i.e. at the first
++  # configure. On a re-configure of an existing build directory the normal
++  # variable wins and SalomeYACSConfig.cmake is installed in
++  # adm_local/cmake_files instead of adm/cmake. Always use the cache value.
++  UNSET(SALOME_INSTALL_CMAKE_LOCAL)
++ENDIF(APPLE)
++
+ # Specific to YACS:
+ SET(SALOME_YACS_INSTALL_RES_DATA "${SALOME_INSTALL_RES}/yacs" CACHE PATH 
+   "Install path: SALOME YACS specific data")
+diff --git a/src/bases/SemaphorePT.cxx b/src/bases/SemaphorePT.cxx
+index 161c769..d21bf06 100644
+--- a/src/bases/SemaphorePT.cxx
++++ b/src/bases/SemaphorePT.cxx
+@@ -21,6 +21,47 @@
+ 
+ using namespace YACS::BASES;
+ 
++#if defined(__APPLE__)
++
++SemaphorePT::SemaphorePT(int initValue):_value(initValue)
++{
++  pthread_mutex_init(&_mutex, NULL);
++  pthread_cond_init(&_cond, NULL);
++}
++
++SemaphorePT::~SemaphorePT()
++{
++  pthread_cond_destroy(&_cond);
++  pthread_mutex_destroy(&_mutex);
++}
++
++void SemaphorePT::post()
++{
++  pthread_mutex_lock(&_mutex);
++  _value++;
++  pthread_cond_signal(&_cond);
++  pthread_mutex_unlock(&_mutex);
++}
++
++void SemaphorePT::wait()
++{
++  pthread_mutex_lock(&_mutex);
++  while(_value <= 0)
++    pthread_cond_wait(&_cond, &_mutex);
++  _value--;
++  pthread_mutex_unlock(&_mutex);
++}
++
++int SemaphorePT::getValue()
++{
++  pthread_mutex_lock(&_mutex);
++  int val = _value;
++  pthread_mutex_unlock(&_mutex);
++  return val;
++}
++
++#else
++
+ SemaphorePT::SemaphorePT(int initValue)
+ {
+   sem_init(&_semDesc, 0, initValue);
+@@ -47,3 +88,5 @@ int SemaphorePT::getValue()
+   sem_getvalue(&_semDesc,&val);
+   return val;
+ }
++
++#endif
+diff --git a/src/bases/SemaphorePT.hxx b/src/bases/SemaphorePT.hxx
+index 5d0273b..13f629a 100644
+--- a/src/bases/SemaphorePT.hxx
++++ b/src/bases/SemaphorePT.hxx
+@@ -22,7 +22,13 @@
+ 
+ #include "YACSBasesExport.hxx"
+ 
++#if defined(__APPLE__)
++// macOS: unnamed POSIX semaphores (sem_init) are not implemented,
++// use a counting semaphore built on a mutex and a condition variable
++#include <pthread.h>
++#else
+ #include <semaphore.h>
++#endif
+ 
+ namespace YACS
+ {
+@@ -37,7 +43,13 @@ namespace YACS
+       void wait();
+       int getValue();
+     private:
++#if defined(__APPLE__)
++      pthread_mutex_t _mutex;
++      pthread_cond_t _cond;
++      int _value;
++#else
+       sem_t _semDesc;
++#endif
+     };
+   }
+ }
+diff --git a/src/bases/Test/CTestTestfileInstall.cmake b/src/bases/Test/CTestTestfileInstall.cmake
+index da3d242..03a56b1 100644
+--- a/src/bases/Test/CTestTestfileInstall.cmake
++++ b/src/bases/Test/CTestTestfileInstall.cmake
+@@ -30,4 +30,16 @@ IF(NOT WIN32)
+                                     LABELS "${COMPONENT_NAME}"
+                                     ENVIRONMENT "LD_LIBRARY_PATH=${YACS_TEST_LIB}:$ENV{LD_LIBRARY_PATH}"
+                       )
++  IF(APPLE)
++    # macOS: dyld ignores LD_LIBRARY_PATH (dyld3/dyld4, dlopen() included),
++    # only DYLD_LIBRARY_PATH is read. Absolute path, so that it does not
++    # depend on the working directory of the test.
++    SET(_dyld_path "${CMAKE_CURRENT_LIST_DIR}/${YACS_TEST_LIB}")
++    IF(NOT "$ENV{DYLD_LIBRARY_PATH}" STREQUAL "")
++      SET(_dyld_path "${_dyld_path}:$ENV{DYLD_LIBRARY_PATH}")
++    ENDIF()
++    SET_TESTS_PROPERTIES(${TEST_NAME} PROPERTIES
++                                      ENVIRONMENT "DYLD_LIBRARY_PATH=${_dyld_path}"
++                        )
++  ENDIF()
+ ENDIF()
+diff --git a/src/engine/Test/CTestTestfileInstall.cmake b/src/engine/Test/CTestTestfileInstall.cmake
+index 11ec0f4..5189f77 100644
+--- a/src/engine/Test/CTestTestfileInstall.cmake
++++ b/src/engine/Test/CTestTestfileInstall.cmake
+@@ -30,4 +30,16 @@ IF(NOT WIN32)
+                                     LABELS "${COMPONENT_NAME}"
+                                     ENVIRONMENT "LD_LIBRARY_PATH=${YACS_TEST_LIB}:$ENV{LD_LIBRARY_PATH}"
+                       )
++  IF(APPLE)
++    # macOS: dyld ignores LD_LIBRARY_PATH (dyld3/dyld4, dlopen() included),
++    # only DYLD_LIBRARY_PATH is read. Absolute path, so that it does not
++    # depend on the working directory of the test.
++    SET(_dyld_path "${CMAKE_CURRENT_LIST_DIR}/${YACS_TEST_LIB}")
++    IF(NOT "$ENV{DYLD_LIBRARY_PATH}" STREQUAL "")
++      SET(_dyld_path "${_dyld_path}:$ENV{DYLD_LIBRARY_PATH}")
++    ENDIF()
++    SET_TESTS_PROPERTIES(${TEST_NAME} PROPERTIES
++                                      ENVIRONMENT "DYLD_LIBRARY_PATH=${_dyld_path}"
++                        )
++  ENDIF()
+ ENDIF()
+diff --git a/src/runtime/Test/runtimeTest.sh b/src/runtime/Test/runtimeTest.sh
+index 5e6bad0..60bc6be 100644
+--- a/src/runtime/Test/runtimeTest.sh
++++ b/src/runtime/Test/runtimeTest.sh
+@@ -19,7 +19,12 @@
+ #
+ 
+ BASEDIR=`pwd`
++if [ "`uname -s`" = "Darwin" ]; then
++  # macOS: BSD mktemp has no --suffix option (the X's must end the template)
++  TESTDIR=$(mktemp -d -t yacstest)
++else
+ TESTDIR=$(mktemp -d  --suffix=.yacstest)
++fi
+ 
+ export TESTDIR
+ 
+@@ -27,17 +32,47 @@ echo ${TESTDIR}
+ 
+ # this find should work both for make test and for salome test
+ mkdir -p ${TESTDIR}/lib/salome
++if [ "`uname -s`" = "Darwin" ]; then
++  # macOS: CppContainer loads lib<Comp>Local.dylib
++  LIBTEST=`find .. -name libTestComponentLocal.dylib | head -n 1`
++else
+ LIBTEST=`find .. -name libTestComponentLocal.so | head -n 1`
++fi
+ cp $LIBTEST ${TESTDIR}/lib/salome
+ 
+ export TESTCOMPONENT_ROOT_DIR=${TESTDIR}
+ 
+ cp xmlrun.sh ${TESTDIR}
++if [ "`uname -s`" = "Darwin" ]; then
++  # macOS: the binaries are not copied, their rpaths may be relative to their
++  # location (@loader_path / @executable_path). TestRuntime is run from BASEDIR
++  # and ./runtimeTestEchoSrv (launched by TestRuntime) is a wrapper. It is a
++  # /bin/sh script: SIP removes DYLD_* when /bin/sh starts, the wrapper sets
++  # DYLD_LIBRARY_PATH again from YACS_TEST_DYLD_LIBRARY_PATH.
++  cat > ${TESTDIR}/runtimeTestEchoSrv <<EOF
++#!/bin/sh
++DYLD_LIBRARY_PATH="\${YACS_TEST_DYLD_LIBRARY_PATH}" exec "${BASEDIR}/runtimeTestEchoSrv" "\$@"
++EOF
++  chmod +x ${TESTDIR}/runtimeTestEchoSrv
++else
+ cp TestRuntime ${TESTDIR}
+ cp runtimeTestEchoSrv ${TESTDIR}
++fi
+ LIBDIR=$BASEDIR/../../test/lib
+ cd ${TESTDIR}
++if [ "`uname -s`" = "Darwin" ]; then
++  # macOS: this script runs under /bin/sh, so DYLD_LIBRARY_PATH (set by ctest
++  # or by the SALOME environment) is usually empty here. LD_LIBRARY_PATH is not
++  # removed by SIP (salomeContext fills it with the DYLD_LIBRARY_PATH paths).
++  YACS_TEST_DYLD_LIBRARY_PATH=$LIBDIR
++  for _dir in "$LD_LIBRARY_PATH" "$DYLD_LIBRARY_PATH"; do
++    [ -n "$_dir" ] && YACS_TEST_DYLD_LIBRARY_PATH=$_dir:$YACS_TEST_DYLD_LIBRARY_PATH
++  done
++  export YACS_TEST_DYLD_LIBRARY_PATH
++  DYLD_LIBRARY_PATH=$YACS_TEST_DYLD_LIBRARY_PATH LD_LIBRARY_PATH=$LD_LIBRARY_PATH:$LIBDIR "${BASEDIR}/TestRuntime"
++else
+ LD_LIBRARY_PATH=$LD_LIBRARY_PATH:$LIBDIR ./TestRuntime
++fi
+ ret=$?
+ echo $ret
+ cd -
+diff --git a/src/workloadmanager/Test/CTestTestfileInstall.cmake b/src/workloadmanager/Test/CTestTestfileInstall.cmake
+index e6dc6f6..7fd4db3 100644
+--- a/src/workloadmanager/Test/CTestTestfileInstall.cmake
++++ b/src/workloadmanager/Test/CTestTestfileInstall.cmake
+@@ -24,4 +24,16 @@ IF(NOT WIN32)
+                                     LABELS "${COMPONENT_NAME}"
+                                     ENVIRONMENT "LD_LIBRARY_PATH=${YACS_TEST_LIB}:$ENV{LD_LIBRARY_PATH}"
+                       )
++  IF(APPLE)
++    # macOS: dyld ignores LD_LIBRARY_PATH (dyld3/dyld4, dlopen() included),
++    # only DYLD_LIBRARY_PATH is read. Absolute path, so that it does not
++    # depend on the working directory of the test.
++    SET(_dyld_path "${CMAKE_CURRENT_LIST_DIR}/${YACS_TEST_LIB}")
++    IF(NOT "$ENV{DYLD_LIBRARY_PATH}" STREQUAL "")
++      SET(_dyld_path "${_dyld_path}:$ENV{DYLD_LIBRARY_PATH}")
++    ENDIF()
++    SET_TESTS_PROPERTIES(${TEST_NAME} PROPERTIES
++                                      ENVIRONMENT "DYLD_LIBRARY_PATH=${_dyld_path}"
++                        )
++  ENDIF()
+ ENDIF()
+diff --git a/src/yacsloader/Test/YacsLoaderInSessionTest.sh.in b/src/yacsloader/Test/YacsLoaderInSessionTest.sh.in
+index c5008e6..4917038 100755
+--- a/src/yacsloader/Test/YacsLoaderInSessionTest.sh.in
++++ b/src/yacsloader/Test/YacsLoaderInSessionTest.sh.in
+@@ -40,10 +40,20 @@ export PYTHONPATH=@CMAKE_CURRENT_SOURCE_DIR@:$PYTHONPATH
+ # --- launch unit tests
+ 
+ export ROOT_SAMPLES=@CMAKE_SOURCE_DIR@/src/yacsloader/samples
++if [ "`uname -s`" = "Darwin" ]; then
++  # macOS: BSD mktemp has no --suffix option (the X's must end the template)
++  export TESTCOMPONENT_ROOT_DIR=$(mktemp -d -t yacstest)
++else
+ export TESTCOMPONENT_ROOT_DIR=$(mktemp -d  --suffix=.yacstest)
++fi
+ 
+ mkdir -p ${TESTCOMPONENT_ROOT_DIR}/lib/salome
++if [ "`uname -s`" = "Darwin" ]; then
++  # macOS: CppContainer loads lib<Comp>Local.dylib
++  LIBTEST=`find ../.. -name libTestComponentLocal.dylib | head -n 1`
++else
+ LIBTEST=`find ../.. -name libTestComponentLocal.so | head -n 1`
++fi
+ cp $LIBTEST ${TESTCOMPONENT_ROOT_DIR}/lib/salome
+ 
+ ./TestYacsLoader
+diff --git a/src/yacsloader/Test/YacsLoaderTest.sh.in b/src/yacsloader/Test/YacsLoaderTest.sh.in
+index e9d6efe..e657820 100755
+--- a/src/yacsloader/Test/YacsLoaderTest.sh.in
++++ b/src/yacsloader/Test/YacsLoaderTest.sh.in
+@@ -18,6 +18,12 @@
+ # See http://www.salome-platform.org/ or email : webmaster.salome@opencascade.com
+ #
+ 
++if [ "`uname -s`" = "Darwin" ]; then
++  # macOS: BSD sed needs an argument after -i ('' = no backup file),
++  # otherwise the expression is taken as the backup suffix
++  sed() { if [ "$1" = "-i" ]; then shift; command sed -i '' "$@"; else command sed "$@"; fi; }
++fi
++
+ if test -f @CMAKE_CURRENT_BINARY_DIR@/config_appli.xml; then
+   if test -n "${GEOM_ROOT_DIR}" && test -d ${GEOM_ROOT_DIR}; then
+     sed -i s%\"GEOM_ROOT_DIR\"%\"${GEOM_ROOT_DIR}\"% @CMAKE_CURRENT_BINARY_DIR@/config_appli.xml
+diff --git a/src/yacsloader/Test/runYacsLoaderTest.sh b/src/yacsloader/Test/runYacsLoaderTest.sh
+index 2855ee9..35339e7 100644
+--- a/src/yacsloader/Test/runYacsLoaderTest.sh
++++ b/src/yacsloader/Test/runYacsLoaderTest.sh
+@@ -21,20 +21,54 @@
+ # script used by "salome test" command
+ 
+ BASEDIR=`pwd`
++if [ "`uname -s`" = "Darwin" ]; then
++  # macOS: BSD mktemp has no --suffix option (the X's must end the template)
++  TESTDIR=$(mktemp -d -t yacstest)
++else
+ TESTDIR=$(mktemp -d --suffix=.yacstest)
++fi
+ export TESTCOMPONENT_ROOT_DIR=${TESTDIR}
+ 
+ mkdir -p ${TESTDIR}/lib/salome
++if [ "`uname -s`" = "Darwin" ]; then
++  # macOS: CppContainer loads lib<Comp>Local.dylib
++  LIBTEST=$BASEDIR/../runtime/lib/salome/libTestComponentLocal.dylib
++else
+ LIBTEST=$BASEDIR/../runtime/lib/salome/libTestComponentLocal.so
++fi
+ cp $LIBTEST ${TESTDIR}/lib/salome
+ LIBDIR=$BASEDIR/../lib
+ 
+ cp xmlrun.sh $TESTDIR
+ cp *.py $TESTDIR
+ ln -s $BASEDIR/samples $TESTDIR/samples
++if [ "`uname -s`" = "Darwin" ]; then
++  # macOS: echoSrv is not copied, its rpaths may be relative to its location
++  # (@loader_path / @executable_path). ./echoSrv (launched by TestYacsLoader)
++  # is a wrapper. It is a /bin/sh script: SIP removes DYLD_* when /bin/sh
++  # starts, the wrapper sets DYLD_LIBRARY_PATH again.
++  cat > $TESTDIR/echoSrv <<EOF
++#!/bin/sh
++DYLD_LIBRARY_PATH="\${YACS_TEST_DYLD_LIBRARY_PATH}" exec "$BASEDIR/echoSrv" "\$@"
++EOF
++  chmod +x $TESTDIR/echoSrv
++else
+ cp $BASEDIR/echoSrv $TESTDIR
++fi
+ cd $TESTDIR
++if [ "`uname -s`" = "Darwin" ]; then
++  # macOS: this script runs under /bin/bash (protected by SIP), so
++  # DYLD_LIBRARY_PATH is usually empty here. LD_LIBRARY_PATH is not removed
++  # by SIP (salomeContext fills it with the DYLD_LIBRARY_PATH paths).
++  YACS_TEST_DYLD_LIBRARY_PATH=$LIBDIR
++  for _dir in "$LD_LIBRARY_PATH" "$DYLD_LIBRARY_PATH"; do
++    [ -n "$_dir" ] && YACS_TEST_DYLD_LIBRARY_PATH=$_dir:$YACS_TEST_DYLD_LIBRARY_PATH
++  done
++  export YACS_TEST_DYLD_LIBRARY_PATH
++  DYLD_LIBRARY_PATH=$YACS_TEST_DYLD_LIBRARY_PATH LD_LIBRARY_PATH=$LD_LIBRARY_PATH:$LIBDIR $BASEDIR/TestYacsLoader
++else
+ LD_LIBRARY_PATH=$LD_LIBRARY_PATH:$LIBDIR $BASEDIR/TestYacsLoader
++fi
+ ret=$?
+ cd $BASEDIR
+ echo "exec status TestYacsLoader " $ret
+diff --git a/src/yacsloader/driver.cxx b/src/yacsloader/driver.cxx
+index 8a1e37f..0164cad 100644
+--- a/src/yacsloader/driver.cxx
++++ b/src/yacsloader/driver.cxx
+@@ -50,6 +50,9 @@
+ #else
+ #include <argp.h>
+ #endif
++#if defined(__APPLE__)
++#include <getopt.h>
++#endif
+ 
+ using YACS::YACSLoader;
+ using namespace YACS::ENGINE;
+@@ -339,12 +342,118 @@ void shutdownServers()
+     }
+ }
+ 
++#if defined(__APPLE__)
++// macOS: glibc argp is not available, parse the same options with getopt_long
++
++// long options without a short one (as generated by argp)
++enum { KEY_HELP = 256, KEY_USAGE, KEY_VERSION };
++
++static void print_usage(const char* prog)
++{
++  std::cerr << "Usage: " << prog << " [OPTION...] " << args_doc << std::endl;
++}
++
++static void print_help(const char* prog)
++{
++  std::cout << "Usage: " << prog << " [OPTION...] " << args_doc << std::endl
++            << doc << std::endl << std::endl
++            << "  -d, --display=level        Display dot files: 0=never to 3=very often (default 0)" << std::endl
++            << "  -e, --dump-on-error[=file] Stop on first error and dump state" << std::endl
++            << "  -f, --dump-final[=file]    dump final state" << std::endl
++            << "  -g, --dump[=nbsec]         dump state" << std::endl
++            << "  -i, --init_port[=value]    Initialisation value of a port, specified as bloc.node.port=value." << std::endl
++            << "  -k, --kill-port=port       Kill Salome application running on the specified port if the driver process is killed (with SIGINT or SIGTERM)" << std::endl
++            << "  -l, --load-state=file      Load State from a previous partial execution" << std::endl
++            << "  -r, --reset=level          Reset the schema before execution: 0=nothing, 1=reset error nodes to ready state (default 0)" << std::endl
++            << "  -s, --stop-on-error        Stop on first error" << std::endl
++            << "  -t, --shutdown=level       Shutdown the schema: 0=no shutdown to 3=full shutdown (default 1)" << std::endl
++            << "  -v, --verbose              Produce verbose output" << std::endl
++            << "  -x, --save-xml-schema[=file] dump xml schema" << std::endl
++            << "  -z, --donotsqueeze=value   Desactivate squeeze memory optimization." << std::endl
++            << "      --help                 Give this help list" << std::endl
++            << "      --usage                Give a short usage message" << std::endl
++            << "  -V, --version              Print program version" << std::endl
++            << std::endl
++            << "Mandatory or optional arguments to long options are also mandatory or optional"
++            << std::endl << "for any corresponding short options." << std::endl << std::endl
++            << "Report bugs to " << argp_program_bug_address << "." << std::endl;
++}
++
++static void parse_args_getopt(int argc, char* argv[], struct arguments& myArgs)
++{
++  static struct option long_options[] =
++    {
++      {"display",         required_argument, nullptr, 'd'},
++      {"verbose",         no_argument,       nullptr, 'v'},
++      {"stop-on-error",   no_argument,       nullptr, 's'},
++      {"dump-on-error",   optional_argument, nullptr, 'e'},
++      {"dump-final",      optional_argument, nullptr, 'f'},
++      {"dump",            optional_argument, nullptr, 'g'},
++      {"load-state",      required_argument, nullptr, 'l'},
++      {"save-xml-schema", optional_argument, nullptr, 'x'},
++      {"shutdown",        required_argument, nullptr, 't'},
++      {"reset",           required_argument, nullptr, 'r'},
++      {"kill-port",       required_argument, nullptr, 'k'},
++      {"init_port",       optional_argument, nullptr, 'i'},
++      {"donotsqueeze",    required_argument, nullptr, 'z'},
++      {"help",            no_argument,       nullptr, KEY_HELP},
++      {"usage",           no_argument,       nullptr, KEY_USAGE},
++      {"version",         no_argument,       nullptr, KEY_VERSION},
++      {nullptr,           0,                 nullptr, 0}
++    };
++  int key;
++  while((key = getopt_long(argc, argv, "d:vse::f::g::l:x::t:r:k:i::z:V", long_options, nullptr)) != -1)
++    {
++      char *arg(optarg);
++      switch (key)
++        {
++        case 'd': myArgs.display = atoi(arg); break;
++        case 't': myArgs.shutdown = atoi(arg); break;
++        case 'r': myArgs.reset = atoi(arg); break;
++        case 'v': myArgs.verbose = 1; break;
++        case 's': myArgs.stop = 1; break;
++        case 'e':
++          myArgs.stop = 1;
++          myArgs.dumpErrorFile = arg ? arg : "dumpErrorState.xml";
++          break;
++        case 'f': myArgs.finalDump = arg ? arg : "finalDumpState.xml"; break;
++        case 'g': myArgs.dump = arg ? atoi(arg) : 60; break;
++        case 'l': myArgs.loadState = arg; break;
++        case 'x': myArgs.xmlSchema = arg ? arg : "saveSchema.xml"; break;
++        case 'k': myArgs.killPort = atoi(arg); break;
++        case 'i': if (arg) myArgs.init_ports.push_back(std::string(arg)); break;
++        case 'z': myArgs.squeezeMemory = ! ( bool( atoi(arg) ) ); break;
++        case KEY_HELP: print_help(argv[0]); exit(0);
++        case KEY_USAGE: print_usage(argv[0]); exit(0);
++        case 'V':
++        case KEY_VERSION: std::cout << argp_program_version << std::endl; exit(0);
++        default:
++          print_usage(argv[0]);
++          std::cerr << "Try '" << argv[0] << " --help' or '" << argv[0] << " --usage' for more information." << std::endl;
++          exit(64);
++        }
++    }
++  if (argc - optind != 1) // exactly one graph expected
++    {
++      print_usage(argv[0]);
++      std::cerr << "Try '" << argv[0] << " --help' or '" << argv[0] << " --usage' for more information." << std::endl;
++      exit(64);
++    }
++  myArgs.args[0] = argv[optind];
++}
++#endif
++
+ int main (int argc, char* argv[])
+ {
+   // Parse our arguments; every option seen by parse_opt will be reflected in arguments.
+-#if defined WIN32 || defined __APPLE__
++#if defined(__APPLE__)
++  parse_args_getopt(argc, argv, myArgs);
++#endif
++#if defined WIN32
+ #else
++#if !defined(__APPLE__)
+   argp_parse (&argp, argc, argv, 0, 0, &myArgs);
++#endif
+   std::cerr << "graph = " << myArgs.args[0];
+   std::cerr << " options: display=" << myArgs.display;
+   std::cerr << " verbose="<<myArgs.verbose;
+diff --git a/src/yacsloader/pmml/PmmlExeTest.sh.in b/src/yacsloader/pmml/PmmlExeTest.sh.in
+index f8025db..c0fc00f 100755
+--- a/src/yacsloader/pmml/PmmlExeTest.sh.in
++++ b/src/yacsloader/pmml/PmmlExeTest.sh.in
+@@ -18,6 +18,12 @@
+ # See http://www.salome-platform.org/ or email : webmaster.salome@opencascade.com
+ #
+ 
++if [ "`uname -s`" = "Darwin" ]; then
++  # macOS: BSD sed needs an argument after -i ('' = no backup file),
++  # otherwise the expression is taken as the backup suffix
++  sed() { if [ "$1" = "-i" ]; then shift; command sed -i '' "$@"; else command sed "$@"; fi; }
++fi
++
+ if test -f @CMAKE_CURRENT_BINARY_DIR@/config_appli.xml; then
+   if test -n "${GEOM_ROOT_DIR}" && test -d ${GEOM_ROOT_DIR}; then
+     sed -i s%\"GEOM_ROOT_DIR\"%\"${GEOM_ROOT_DIR}\"% @CMAKE_CURRENT_BINARY_DIR@/config_appli.xml
+diff --git a/src/yacsloader_swig/Test/YacsLoaderTest.sh.in b/src/yacsloader_swig/Test/YacsLoaderTest.sh.in
+index 5342cb1..51326fb 100755
+--- a/src/yacsloader_swig/Test/YacsLoaderTest.sh.in
++++ b/src/yacsloader_swig/Test/YacsLoaderTest.sh.in
+@@ -18,6 +18,12 @@
+ # See http://www.salome-platform.org/ or email : webmaster.salome@opencascade.com
+ #
+ 
++if [ "`uname -s`" = "Darwin" ]; then
++  # macOS: BSD sed needs an argument after -i ('' = no backup file),
++  # otherwise the expression is taken as the backup suffix
++  sed() { if [ "$1" = "-i" ]; then shift; command sed -i '' "$@"; else command sed "$@"; fi; }
++fi
++
+ if test -f @CMAKE_CURRENT_BINARY_DIR@/config_appli.xml; then
+   if test -n "${PYHELLO_ROOT_DIR}" && test -d ${PYHELLO_ROOT_DIR}; then
+     sed -i s%\"PYHELLO_ROOT_DIR\"%\"${PYHELLO_ROOT_DIR}\"% @CMAKE_CURRENT_BINARY_DIR@/config_appli.xml

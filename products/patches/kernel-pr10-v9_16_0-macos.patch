@@ -1,0 +1,1367 @@
+diff --git a/bin/CMakeLists.txt b/bin/CMakeLists.txt
+index 4642d87..563d079 100644
+--- a/bin/CMakeLists.txt
++++ b/bin/CMakeLists.txt
+@@ -56,6 +56,7 @@ SET(SCRIPTS
+   runTests.py
+   ${CMAKE_CURRENT_BINARY_DIR}/salomeContextUtils.py
+   salomeContext.py
++  salome_macos.py
+   salome_utils.py
+   searchFreePort.py
+   server.py
+diff --git a/bin/PortManager.py b/bin/PortManager.py
+index 1524630..9f6966d 100644
+--- a/bin/PortManager.py
++++ b/bin/PortManager.py
+@@ -29,6 +29,9 @@ from socket import AF_INET, SOCK_STREAM
+ 
+ import pickle
+ 
++if sys.platform == 'darwin':
++  import salome_macos
++
+ __PORT_MIN_NUMBER = 2810
+ __PORT_MAX_NUMBER = 2910
+ 
+@@ -103,6 +106,8 @@ def __isPortUsed(port, config):
+ #
+ 
+ def __isNetworkConnectionActiveOnPort(port):
++  if sys.platform == 'darwin':
++    return salome_macos.isPortBound(port)
+   # psutil realization
+   return port in [c.laddr.port for c in psutil.net_connections(kind='inet') if \
+       (c.family, c.type, c.status) == (AF_INET, SOCK_STREAM, "LISTEN")]
+@@ -138,7 +143,16 @@ def getPort(preferredPort=None):
+     port = preferredPort
+     if not port or __isPortUsed(port, config):
+       port = __PORT_MIN_NUMBER
++      purged = False
+       while __isPortUsed(port, config):
++        if port == __PORT_MAX_NUMBER and sys.platform == 'darwin' and not purged:
++          # macOS: no free port left, release the ports of dead sessions once and search again
++          purged = True
++          stale = salome_macos.purgeStalePorts(config)
++          if stale:
++            logger.warning("Ports released from the PortManager registry (no session running): %s"%str(stale))
++            port = __PORT_MIN_NUMBER
++            continue
+         if port == __PORT_MAX_NUMBER:
+           msg  = "\n"
+           msg += "Can't find a free port to launch omniNames\n"
+diff --git a/bin/appliskel/salome_tester/python_test_driver.py b/bin/appliskel/salome_tester/python_test_driver.py
+index efd29d4..d9f0b33 100755
+--- a/bin/appliskel/salome_tester/python_test_driver.py
++++ b/bin/appliskel/salome_tester/python_test_driver.py
+@@ -28,9 +28,15 @@ import subprocess
+ import signal
+ from contextlib import suppress
+ 
++if sys.platform == 'darwin':
++  import salome_macos
++
+ # Run test
+ def runTestBegin(command):
+   print("Running:", " ".join(command))
++  if sys.platform == 'darwin':
++    # macOS: own process group, to kill the processes started by the test too
++    return salome_macos.startInProcessGroup(command)
+   p = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+   return p
+ 
+@@ -88,6 +94,13 @@ class TimeoutException(Exception):
+   """Exception raised when test timeout is reached."""
+ #
+ def timeoutHandler(signum, frame):
++  if sys.platform == 'darwin' and subPIDToKill:
++    timeoutHandler.fired = True
++    with suppress(Exception):
++      salome_macos.dumpProcessGroup(subPIDToKill)
++    with suppress(ProcessLookupError, PermissionError):
++      os.killpg(subPIDToKill, signal.SIGTERM)
++    raise TimeoutException()
+   if subPIDToKill:
+     try:
+       os.kill(subPIDToKill, signal.SIGTERM)
+@@ -130,6 +143,12 @@ if __name__ == "__main__":
+     signal.signal(signal.SIGALRM, timeoutHandler)
+ 
+   res = 1
++  process = None
++  if sys.platform == 'darwin':
++    # macOS: sessions existing before the test (tests run with RUN_SERIAL only)
++    portsBefore = None
++    if os.environ.get("SALOME_TEST_KILL_NEW_PORTS") == "1":
++      portsBefore = salome_macos.listSessionPorts()
+   try:
+     process = runTestBegin(test_and_args)
+     subPIDToKill = process.pid
+@@ -141,6 +160,16 @@ if __name__ == "__main__":
+     import traceback
+     traceback.print_exc()
+     pass
++  if sys.platform == 'darwin':
++    # macOS: kill what the test left (daemonized servers are not in its process group)
++    salome_macos.killProcessGroup(process)
++    if getattr(timeoutHandler, 'fired', False):
++      # output of the test until the timeout, with the stacks
++      with suppress(Exception):
++        out, err = process.communicate(timeout=10)
++        processResult(res, out, err)
++    if portsBefore is not None:
++      salome_macos.killNewSessions(portsBefore)
+   if sys.platform == 'win32':
+     timer.cancel()
+   print("Exit test with status code:", res)
+diff --git a/bin/appliskel/salome_tester/salome_test_driver.py b/bin/appliskel/salome_tester/salome_test_driver.py
+index bc2482a..1e01a7f 100755
+--- a/bin/appliskel/salome_tester/salome_test_driver.py
++++ b/bin/appliskel/salome_tester/salome_test_driver.py
+@@ -28,16 +28,24 @@ import subprocess
+ import signal
+ from contextlib import suppress
+ 
++if sys.platform == 'darwin':
++  import salome_macos
++
+ # Run test
+ def runTest(command):
+   print("Running:", " ".join(command))
+-  p = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
++  if sys.platform == 'darwin':
++    # macOS: own process group, killed with the processes started by the test
++    p = runTest.process = salome_macos.startInProcessGroup(command)
++  else:
++    p = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+   out, err = p.communicate()
+   res = p.returncode
+   # About res value:
+   # A negative value -N indicates that the child was terminated by signal N (Unix only).
+   # On Unix, the value 11 generally corresponds to a segmentation fault.
+   return res, out, err
++runTest.process = None
+ #
+ 
+ # Display output and errors
+@@ -137,6 +145,8 @@ if __name__ == "__main__":
+     import traceback
+     traceback.print_exc()
+     pass
++  if sys.platform == 'darwin':
++    salome_macos.killProcessGroup(runTest.process)
+   try:
+     salome_instance.stop()
+     os.kill(pid, signal.SIGTERM)
+diff --git a/bin/appliskel/tests/concurrentSession/CTestTestfileInstall.cmake b/bin/appliskel/tests/concurrentSession/CTestTestfileInstall.cmake
+index 93baf58..a946dce 100644
+--- a/bin/appliskel/tests/concurrentSession/CTestTestfileInstall.cmake
++++ b/bin/appliskel/tests/concurrentSession/CTestTestfileInstall.cmake
+@@ -28,6 +28,17 @@ ENDIF()
+ 
+ FOREACH(tfile ${TEST_NAMES})
+   SET(TEST_NAME ${COMPONENT_NAME}_SALOME_CONCURRENT_${tfile})
++  IF(APPLE)
++    # macOS: run through the test driver (own process group, killed with its
++    # children on timeout, stacks of the stuck Python processes printed) and kill
++    # the SALOME sessions left by the test: their servers are daemonized, so
++    # they would keep their ports after a timeout. Serial run: the sessions
++    # created meanwhile are those of this test only.
++    ADD_TEST(${TEST_NAME} ${PYTHON_TEST_DRIVER} ${TIMEOUT} ${tfile}.py)
++    SET_TESTS_PROPERTIES(${TEST_NAME} PROPERTIES LABELS "${COMPONENT_NAME}" RUN_SERIAL TRUE
++                                                 ENVIRONMENT "SALOME_TEST_KILL_NEW_PORTS=1")
++  ELSE()
+   ADD_TEST(${TEST_NAME} ${PY_EXEC} ${tfile}.py)
+   SET_TESTS_PROPERTIES(${TEST_NAME} PROPERTIES LABELS "${COMPONENT_NAME}" TIMEOUT ${TIMEOUT})
++  ENDIF()
+ ENDFOREACH()
+diff --git a/bin/appliskel/tests/salomeInstance/CTestTestfileInstall.cmake b/bin/appliskel/tests/salomeInstance/CTestTestfileInstall.cmake
+index 833980d..4725f36 100644
+--- a/bin/appliskel/tests/salomeInstance/CTestTestfileInstall.cmake
++++ b/bin/appliskel/tests/salomeInstance/CTestTestfileInstall.cmake
+@@ -25,6 +25,17 @@ ENDIF()
+ 
+ FOREACH(tfile ${TEST_NAMES})
+   SET(TEST_NAME ${COMPONENT_NAME}_SALOME_INSTANCE_${tfile})
++  IF(APPLE)
++    # macOS: run through the test driver (own process group, killed with its
++    # children on timeout, stacks of the stuck Python processes printed) and kill
++    # the SALOME sessions left by the test: their servers are daemonized, so
++    # they would keep their ports after a timeout. Serial run: the sessions
++    # created meanwhile are those of this test only.
++    ADD_TEST(${TEST_NAME} ${PYTHON_TEST_DRIVER} ${TIMEOUT} ${tfile}.py)
++    SET_TESTS_PROPERTIES(${TEST_NAME} PROPERTIES LABELS "${COMPONENT_NAME}" RUN_SERIAL TRUE
++                                                 ENVIRONMENT "SALOME_TEST_KILL_NEW_PORTS=1")
++  ELSE()
+   ADD_TEST(${TEST_NAME} ${PY_EXEC} ${tfile}.py)
+   SET_TESTS_PROPERTIES(${TEST_NAME} PROPERTIES LABELS "${COMPONENT_NAME}" TIMEOUT ${TIMEOUT})
++  ENDIF()
+ ENDFOREACH()
+diff --git a/bin/nameserver.py b/bin/nameserver.py
+index 4648a73..75214b8 100644
+--- a/bin/nameserver.py
++++ b/bin/nameserver.py
+@@ -83,6 +83,10 @@ class NamingServer(Server):
+           # print("start omniNames -start " + aPort + " -logdir " + upath)
+           self.CMD = ['omniNames', '-start' , aPort , '-nohostname', '-logdir' , os.path.realpath(upath), '-errlog', os.path.realpath(os.path.join(upath,'omniNameErrors.log'))]
+           #os.system("start omniNames -start " + aPort + " -logdir " + upath)
++        elif sys.platform == "darwin":
++          # macOS: same command as Linux, without the "hostname --all-ip-addresses" call (GNU only)
++          self.CMD = ['omniNames','-start' , aPort]
++          self.CMD += ['-logdir' , upath, '-errlog', upath+'/omniNameErrors.log']
+         else:
+           # get ip address on default interface (for instance eth0) to limit listening on this interface (cyber security request)
+           from subprocess import check_output
+@@ -104,7 +108,8 @@ class NamingServer(Server):
+         if sys.platform == "win32":
+           env_ld_library_path = ['env', 'LD_LIBRARY_PATH=' + os.getenv("PATH")]
+         elif sys.platform == "darwin":
+-          env_ld_library_path = ['env', 'DYLD_LIBRARY_PATH=' + os.getenv("DYLD_LIBRARY_PATH"), 'DYLD_FALLBACK_LIBRARY_PATH=' + os.getenv("DYLD_FALLBACK_LIBRARY_PATH")]
++          import salome_macos
++          env_ld_library_path = salome_macos.libraryPathEnv()
+         else:
+           env_ld_library_path = ['env', 'LD_LIBRARY_PATH=' + os.getenv("LD_LIBRARY_PATH")]
+         self.CMD = ['xterm', '-e']+ env_ld_library_path + ['python']
+diff --git a/bin/pythonpath_reduction.py b/bin/pythonpath_reduction.py
+index 87069f0..ae15f08 100644
+--- a/bin/pythonpath_reduction.py
++++ b/bin/pythonpath_reduction.py
+@@ -43,7 +43,7 @@ def copy(src, dst):
+ 
+ 
+ def copy_or_link(src, dst):
+-    if sys.platform in ('linux', 'linux2'):
++    if sys.platform in ('linux', 'linux2', 'darwin'):
+         if os.path.exists(dst):
+             current_dst = os.readlink(dst)
+             logger.warning('Destination link %r already exists and links to %r.' % (dst, current_dst))
+diff --git a/bin/salomeContext.py b/bin/salomeContext.py
+index d37e2cd..03fcc06 100755
+--- a/bin/salomeContext.py
++++ b/bin/salomeContext.py
+@@ -193,7 +193,9 @@ class SalomeContext:
+             if "LAPACK" in value:
+                 self.addToVariable("DYLD_FALLBACK_LIBRARY_PATH", value)
+             else:
+-                self.addToVariable("DYLD_LIBRARY_PATH", value)
++                self.addToVariable("DYLD_LIBRARY_PATH", value, dup_check=dup_check)
++                # dlopen() also reads LD_LIBRARY_PATH, which SIP does not remove
++                self.addToVariable("LD_LIBRARY_PATH", value, dup_check=dup_check)
+         else:
+             self.addToVariable("LD_LIBRARY_PATH", value)
+ 
+@@ -408,6 +410,9 @@ class SalomeContext:
+                 path_to_mesa_lib = os.path.join(configVarsDict[mesa_root_dir], "lib")
+                 if os.name == "posix":
+                     self.addToVariable("LD_LIBRARY_PATH", path_to_mesa_lib)
++                    if sys.platform == "darwin":
++                        # dyld reads DYLD_LIBRARY_PATH for the dependent libraries
++                        self.addToVariable("DYLD_LIBRARY_PATH", path_to_mesa_lib)
+                 else:
+                     self.addToVariable("PATH", path_to_mesa_lib)
+ 
+diff --git a/bin/salome_macos.py b/bin/salome_macos.py
+new file mode 100644
+index 0000000..d0e164b
+--- /dev/null
++++ b/bin/salome_macos.py
+@@ -0,0 +1,277 @@
++#!/usr/bin/env python3
++# Copyright (C) 2007-2026  CEA, EDF, OPEN CASCADE
++#
++# This library is free software; you can redistribute it and/or
++# modify it under the terms of the GNU Lesser General Public
++# License as published by the Free Software Foundation; either
++# version 2.1 of the License, or (at your option) any later version.
++#
++# This library is distributed in the hope that it will be useful,
++# but WITHOUT ANY WARRANTY; without even the implied warranty of
++# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++# Lesser General Public License for more details.
++#
++# You should have received a copy of the GNU Lesser General Public
++# License along with this library; if not, write to the Free Software
++# Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307 USA
++#
++# See http://www.salome-platform.org/ or email : webmaster.salome@opencascade.com
++#
++
++"""
++macOS specific helpers of the SALOME launcher, servers and test drivers.
++Imported only when sys.platform == 'darwin'.
++"""
++
++import os
++import signal
++import subprocess
++import sys
++import time
++from contextlib import suppress
++
++# ---------------------------------------------------------------------------
++# Ports
++# ---------------------------------------------------------------------------
++
++def isPortBound(port):
++    """
++    Tell whether a TCP port is in use, by trying to bind it.
++    :param port : port number
++    :return True if the port cannot be bound
++    Linux uses psutil.net_connections(), which raises AccessDenied on macOS
++    unless run as root. Also true for a port in TIME_WAIT (more conservative).
++    """
++    import socket
++    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
++        try:
++            s.bind(('', port))
++        except OSError:
++            return True
++    return False
++
++def purgeStalePorts(config, grace=120):
++    """
++    Remove from the PortManager registry the ports of sessions that died without
++    calling releasePort() (killed on timeout, omniNames failed to start...).
++    A port is stale if nothing listens on it and its omniORB configuration file
++    is missing or older than `grace` seconds.
++    :param config : PortManager registry {application path: [ports]}, modified in place
++    :param grace  : age in seconds under which a session is considered as starting
++    :return list of the removed ports
++    """
++    from salome_utils import generateFileName
++    omniorbUserPath = os.getenv("OMNIORB_USER_PATH")
++    kwargs = {"with_username": True} if omniorbUserPath is not None else {}
++    stale = []
++    for ports in config.values():
++        for port in list(ports):
++            if isPortBound(port):
++                continue
++            if omniorbUserPath is not None:
++                cfg = generateFileName(omniorbUserPath, prefix="omniORB", extension="cfg", hidden=True,
++                                       with_hostname=True, with_port=port, **kwargs)
++                with suppress(OSError):
++                    if time.time() - os.path.getmtime(cfg) < grace:
++                        continue
++            ports.remove(port)
++            stale.append(port)
++    return sorted(stale)
++
++def getOmniNamesPid(port):
++    """
++    Get the PID of the omniNames process listening on a port.
++    :param port : port number
++    :return PID, or None if not found
++    Linux scans psutil.net_connections() (root only on macOS): here only the
++    connections of the omniNames processes are read.
++    """
++    import psutil
++    for p in psutil.process_iter(['pid', 'name']):
++        if not (p.info['name'] or '').startswith('omniNames'):
++            continue
++        with suppress(psutil.AccessDenied, psutil.NoSuchProcess):
++            connections = getattr(p, 'net_connections', None) or p.connections
++            if any(str(c.laddr.port) == str(port) for c in connections(kind='inet')):
++                return p.pid
++    return None
++
++def waitPortInfo(queue, process):
++    """
++    Wait for the result of the process searching a free port.
++    :param queue   : multiprocessing queue filled by the process
++    :param process : multiprocessing process
++    :return the object put in the queue
++    Raise RuntimeError if the process died without result (Linux waits forever).
++    """
++    import queue as queue_module
++    while process.is_alive():
++        with suppress(queue_module.Empty):
++            return queue.get(timeout=1)
++    try:
++        return queue.get(timeout=1) # put just before the end of the process
++    except queue_module.Empty:
++        process.join()
++        raise RuntimeError("No port obtained for the naming service (exit code %s), see the error above" % process.exitcode)
++
++# ---------------------------------------------------------------------------
++# Environment (SIP)
++# ---------------------------------------------------------------------------
++# System programs (/bin/sh, /usr/bin/env...) are protected by SIP: dyld removes
++# the DYLD_* variables when they start. LD_LIBRARY_PATH is kept.
++
++def pythonExecutable():
++    """
++    Get the Python interpreter to start a Python script in a subprocess.
++    :return path of the interpreter
++    In a Python embedded in a C++ program (container), sys.executable is the
++    program itself on macOS, whereas it is python3 on Linux.
++    """
++    exe = sys.executable
++    if os.path.basename(exe).startswith("python"):
++        return exe
++    version = "python{}.{}".format(*sys.version_info[:2])
++    candidates = [os.environ.get("SALOME_PYTHON", ""),
++                  os.path.join(sys.base_exec_prefix, "bin", version),
++                  os.path.join(sys.base_exec_prefix, "bin", "python3"),
++                  os.path.join(os.environ.get("PYTHON_ROOT_DIR", ""), "bin", "python3")]
++    for candidate in candidates:
++        if os.path.basename(candidate).startswith("python") and \
++           os.path.isfile(candidate) and os.access(candidate, os.X_OK):
++            return candidate
++    import shutil
++    return shutil.which("python3") or "python3"
++
++def dyldAssignment():
++    """
++    Get the assignment to write before a program in a shell command line, so
++    that the shell (protected by SIP) sets DYLD_LIBRARY_PATH again for it.
++    :return "DYLD_LIBRARY_PATH=<quoted value>", or "" if the variable is not set
++    """
++    from shlex import quote
++    value = os.environ.get("DYLD_LIBRARY_PATH", "")
++    return "DYLD_LIBRARY_PATH=%s" % quote(value) if value else ""
++
++def libraryPathEnv():
++    """
++    Get the "env VAR=value" prefix giving the library paths to a program run
++    in an xterm (debug mode).
++    :return command prefix as a list
++    LD_LIBRARY_PATH is filled too: it is not removed by SIP.
++    """
++    dyld = os.getenv("DYLD_LIBRARY_PATH", "")
++    return ['env', 'DYLD_LIBRARY_PATH=' + dyld,
++            'DYLD_FALLBACK_LIBRARY_PATH=' + os.getenv("DYLD_FALLBACK_LIBRARY_PATH", ""),
++            'LD_LIBRARY_PATH=' + dyld]
++
++# ---------------------------------------------------------------------------
++# Test drivers
++# ---------------------------------------------------------------------------
++# SALOME servers are daemonized (setsid): killing a test does not kill the
++# session it started, which keeps its port. The tests are run in their own
++# process group, and the sessions they leave are killed.
++
++def startInProcessGroup(command):
++    """
++    Start a test in its own process group, output captured.
++    :param command : command as a list
++    :return subprocess.Popen object (its pid is the process group id)
++    PYTHONFAULTHANDLER is set: see dumpProcessGroup().
++    """
++    env = dict(os.environ)
++    env.setdefault("PYTHONFAULTHANDLER", "1")
++    return subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
++                            start_new_session=True, env=env)
++
++def killProcessGroup(process, grace=5):
++    """
++    Kill a test and all the processes of its group: SIGTERM, then SIGKILL.
++    :param process : subprocess.Popen object started by startInProcessGroup(), or None
++    :param grace   : seconds left to the test to end after SIGTERM
++    """
++    if process is None:
++        return
++    with suppress(ProcessLookupError, PermissionError):
++        os.killpg(process.pid, signal.SIGTERM)
++    with suppress(subprocess.TimeoutExpired):
++        process.wait(timeout=grace)
++    time.sleep(0.5) # other members of the group handle SIGTERM
++    with suppress(ProcessLookupError, PermissionError):
++        os.killpg(process.pid, signal.SIGKILL)
++
++def dumpProcessGroup(pgid):
++    """
++    Print the processes of a test (group and descendants) and make the Python
++    ones print their stack (SIGABRT + PYTHONFAULTHANDLER). Used on timeout.
++    :param pgid : process group id of the test
++    """
++    ps = subprocess.run(["ps", "-axo", "pid=,ppid=,pgid=,stat=,etime=,command="],
++                        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, universal_newlines=True).stdout
++    procs = [line.split(None, 5) for line in ps.splitlines()]
++    procs = [(int(f[0]), int(f[1]), int(f[2]), f[3], f[4], f[5]) for f in procs if len(f) == 6]
++    tree = {pgid}
++    changed = True
++    while changed:
++        changed = False
++        for pid, ppid, grp, _, _, _ in procs:
++            if pid not in tree and (grp == pgid or ppid in tree):
++                tree.add(pid)
++                changed = True
++    print("Processes of the test at timeout (pid ppid pgid stat elapsed command):")
++    for pid, ppid, grp, stat, etime, cmd in procs:
++        if pid in tree:
++            print("  %6d %6d %6d %-5s %11s %s" % (pid, ppid, grp, stat, etime, cmd[:300]))
++            if "python" in cmd.lower() and not stat.startswith("Z"):
++                with suppress(ProcessLookupError, PermissionError):
++                    os.kill(pid, signal.SIGABRT)
++    time.sleep(3) # faulthandler writes the stacks
++
++def listSessionPorts():
++    """
++    Get the ports of the SALOME sessions of the current user (one pidict file per port).
++    :return set of ports (strings)
++    """
++    import re
++    from killSalomeWithPort import getPiDict
++    ports = set()
++    for hidden in (True, False):
++        pattern = getPiDict(port='#####', hidden=hidden)
++        rex = re.compile('^' + re.escape(os.path.basename(pattern)).replace(re.escape('#####'), r'(\d+)'))
++        with suppress(OSError):
++            for fname in os.listdir(os.path.dirname(pattern)):
++                m = rex.match(fname)
++                if m:
++                    ports.add(m.group(1))
++    return ports
++
++def getSessionPids(port):
++    """
++    Get the PIDs registered in the pidict file(s) of a port.
++    :param port : port number
++    :return set of PIDs
++    runSalome.py (SSL mode) does not reserve a port: all its sessions share the
++    pidict file of the default port. The PIDs of one session are the difference
++    between two calls, before and after it starts.
++    """
++    import glob, pickle
++    from killSalomeWithPort import getPiDict
++    pids = set()
++    for filedict in glob.glob(getPiDict(port) + '*'):
++        with suppress(Exception), open(filedict, 'rb') as fpid:
++            for dico in pickle.load(fpid):
++                pids.update(int(pid) for pid in dico)
++    return pids
++
++def killNewSessions(portsBefore):
++    """
++    Kill the SALOME sessions started since listSessionPorts() returned `portsBefore`.
++    :param portsBefore : set of ports returned by listSessionPorts() before the test
++    Only reliable when the tests are run one at a time (RUN_SERIAL).
++    """
++    from killSalomeWithPort import killMyPort
++    newPorts = sorted(listSessionPorts() - portsBefore)
++    if newPorts:
++        print("Kill SALOME sessions left by the test on ports:", " ".join(newPorts))
++    for port in newPorts: # killMyPort(*ports) returns at the first port already stopped
++        with suppress(Exception):
++            killMyPort(port)
+diff --git a/bin/salome_utils.py b/bin/salome_utils.py
+index bd5d4f0..19a25a9 100644
+--- a/bin/salome_utils.py
++++ b/bin/salome_utils.py
+@@ -548,6 +548,9 @@ def getOmniNamesPid(port):
+     :param port : port number
+     :return omniNames process's PID
+     """
++    if sys.platform == 'darwin':
++        import salome_macos
++        return salome_macos.getOmniNamesPid(port)
+     processes = {p.info['pid']: p.info['name'] for p in psutil.process_iter(['pid', 'name'])}
+     return next((c.pid for c in psutil.net_connections(kind='inet') \
+                      if str(c.laddr.port) == str(port) and processes.get(c.pid).startswith('omniNames')), None)
+diff --git a/bin/searchFreePort.py b/bin/searchFreePort.py
+index 916a5cc..474b625 100644
+--- a/bin/searchFreePort.py
++++ b/bin/searchFreePort.py
+@@ -116,7 +116,11 @@ def searchFreePort(args={}, save_config=1, use_port=None):
+     queue = Queue()
+     p = Process(target = searchFreePort_withPortManager, args=(queue, args, save_config, use_port,))
+     p.start()
+-    info = queue.get()
++    if sys.platform == 'darwin':
++      import salome_macos
++      info = salome_macos.waitPortInfo(queue, p)
++    else:
++      info = queue.get()
+ 
+     os.environ['OMNIORB_CONFIG'] = info[0]
+     os.environ['NSPORT'] = info[1]
+diff --git a/src/Container/Component_i.cxx b/src/Container/Component_i.cxx
+index 5b741a2..22defca 100644
+--- a/src/Container/Component_i.cxx
++++ b/src/Container/Component_i.cxx
+@@ -401,10 +401,21 @@ bool Engines_Component_i::Kill_impl()
+ 
+   bool RetVal = false ;
+ #ifndef WIN32
++#if defined(__APPLE__)
++  // macOS: pthread_t is a pointer type, ordered comparison with 0 is not allowed
++  if ( _ThreadId && !pthread_equal( pthread_self() , _ThreadId ) )
++#else
+   if ( _ThreadId > 0 && pthread_self() != _ThreadId )
++#endif
+     {
+       RetVal = Killer( _ThreadId , SIGUSR2 ) ;
++#if defined(__APPLE__)
++      // pthread_t is a pointer on macOS: (pthread_t)-1 would still be seen as a
++      // running thread and given to pthread_kill()/pthread_cancel() later
++      _ThreadId = 0 ;
++#else
+       _ThreadId = (pthread_t ) -1 ;
++#endif
+     }
+ 
+ #else
+@@ -443,10 +454,21 @@ bool Engines_Component_i::Stop_impl()
+ 
+   bool RetVal = false ;
+ #ifndef WIN32
++#if defined(__APPLE__)
++  // macOS: pthread_t is a pointer type, ordered comparison with 0 is not allowed
++  if ( _ThreadId && !pthread_equal( pthread_self() , _ThreadId ) )
++#else
+   if ( _ThreadId > 0 && pthread_self() != _ThreadId )
++#endif
+     {
+       RetVal = Killer( _ThreadId , 0 ) ;
++#if defined(__APPLE__)
++      // pthread_t is a pointer on macOS: (pthread_t)-1 would still be seen as a
++      // running thread and given to pthread_kill()/pthread_cancel() later
++      _ThreadId = 0 ;
++#else
+       _ThreadId = (pthread_t ) -1 ;
++#endif
+     }
+ #else
+   if ( _ThreadId > 0 && pthread_self().p != _ThreadId->p )
+@@ -482,7 +504,12 @@ bool Engines_Component_i::Suspend_impl()
+ 
+   bool RetVal = false ;
+ #ifndef WIN32
++#if defined(__APPLE__)
++  // macOS: pthread_t is a pointer type, ordered comparison with 0 is not allowed
++  if ( _ThreadId && !pthread_equal( pthread_self() , _ThreadId ) )
++#else
+   if ( _ThreadId > 0 && pthread_self() != _ThreadId )
++#endif
+ #else
+   if ( _ThreadId > 0 && pthread_self().p != _ThreadId->p )
+ #endif
+@@ -528,7 +555,12 @@ bool Engines_Component_i::Resume_impl()
+ #endif
+   bool RetVal = false ;
+ #ifndef WIN32
++#if defined(__APPLE__)
++  // macOS: pthread_t is a pointer type, ordered comparison with 0 is not allowed
++  if ( _ThreadId && !pthread_equal( pthread_self() , _ThreadId ) )
++#else
+   if ( _ThreadId > 0 && pthread_self() != _ThreadId )
++#endif
+ #else
+   if ( _ThreadId > 0 && pthread_self().p != _ThreadId->p )
+ #endif
+@@ -557,10 +589,18 @@ CORBA::Long Engines_Component_i::CpuUsed_impl()
+   long cpu = 0 ;
+   if ( _ThreadId || _Executed )
+     {
++#if defined(__APPLE__)
++    if ( _ThreadId )
++#else
+     if ( _ThreadId > 0 )
++#endif
+       {
+ #ifndef WIN32
++#if defined(__APPLE__)
++      if ( !pthread_equal( pthread_self() , _ThreadId ) )
++#else
+       if ( pthread_self() != _ThreadId )
++#endif
+ #else
+       if ( pthread_self().p != _ThreadId->p )
+ #endif
+diff --git a/src/Container/Container_i.cxx b/src/Container/Container_i.cxx
+index a58ca1d..50d4f97 100644
+--- a/src/Container/Container_i.cxx
++++ b/src/Container/Container_i.cxx
+@@ -1112,11 +1112,19 @@ void EffectiveOverrideEnvironment( const Engines::FieldsDict& env )
+   }
+ }
+ 
++#if defined(__APPLE__)
++#include <crt_externs.h> // _NSGetEnviron(): environ is not available to dylibs
++#endif
++
+ std::vector< std::pair<std::string,std::string> > GetOSEnvironment()
+ {
+   std::vector< std::pair<std::string,std::string> > ret;
+ #ifndef WIN32
++#if defined(__APPLE__)
++  char **envPt( *_NSGetEnviron() );
++#else
+   char **envPt( environ );
++#endif
+   for(;*envPt != nullptr; ++envPt)
+   {
+     std::string s( *envPt );
+diff --git a/src/Container/SALOME_Container_Common.cxx b/src/Container/SALOME_Container_Common.cxx
+index 8f438e3..71bdae7 100644
+--- a/src/Container/SALOME_Container_Common.cxx
++++ b/src/Container/SALOME_Container_Common.cxx
+@@ -143,7 +143,9 @@ int container_common_main(int argc, char* argv[], std::unique_ptr<SALOME_NamingS
+       setsig(SIGSEGV,&Handler);
+       setsig(SIGFPE,&Handler);
+       std::set_terminate(&terminateHandler);
++#if !defined(__APPLE__) // macOS (libc++): std::set_unexpected was removed in C++17
+       std::set_unexpected(&unexpectedHandler);
++#endif
+     }
+ #endif
+ 
+@@ -177,10 +179,29 @@ int container_common_main(int argc, char* argv[], std::unique_ptr<SALOME_NamingS
+       PortableServer::POAManager_var pman = root_poa->the_POAManager();
+ 
+       // add new container to the kill list
++#if defined(__APPLE__)
++      // macOS: system() runs /bin/sh, then the "#! /usr/bin/env python3" shebang of
++      // addToKillList.py: both are protected by SIP, dyld removes DYLD_LIBRARY_PATH,
++      // and the script can fail to import KernelBasis (exit status ignored). The
++      // container is then never registered in the pidict file, and never killed at
++      // the end of the session. The interpreter embedded in the container (where
++      // KernelBasis is already loaded) is used instead.
++      {
++        PyGILState_STATE gstate = PyGILState_Ensure();
++        PyObject* mod = PyImport_ImportModule("addToKillList");
++        PyObject* res = mod ? PyObject_CallMethod(mod, "addToKillList", "ls", (long)getpid(), "SALOME_Container") : nullptr;
++        if ( !res )
++          PyErr_Print();
++        Py_XDECREF(res);
++        Py_XDECREF(mod);
++        PyGILState_Release(gstate);
++      }
++#else
+ #ifndef WIN32
+       std::stringstream aCommand ;
+       aCommand << "addToKillList.py " << getpid() << " SALOME_Container" << std::ends ;
+       system(aCommand.str().c_str());
++#endif
+ #endif
+       
+       new ContainerServant(orb, root_poa, containerName , argc , argv, ns.get() );
+diff --git a/src/Container/SALOME_PyNode.py b/src/Container/SALOME_PyNode.py
+index 3fa603d..334ebef 100644
+--- a/src/Container/SALOME_PyNode.py
++++ b/src/Container/SALOME_PyNode.py
+@@ -1269,6 +1269,9 @@ sys.stderr.flush()""".format( MY_KEY_TO_DETECT_FINISH ) )
+         logging.debug( "try # {} / {} --- ".format( iTry, nbRetry ) )
+         try:
+           cmd = [sys.executable, mainExecFileName]
++          if sys.platform == 'darwin':
++            import salome_macos
++            cmd[0] = salome_macos.pythonExecutable()
+           if timeOut > 0:
+             async_args = {
+               "main": asyncio.wait_for(read_and_display(*cmd), timeout=timeOut),
+diff --git a/src/Container/ScriptsTemplate/SALOME_CM_LOCAL_NO_MPI.py b/src/Container/ScriptsTemplate/SALOME_CM_LOCAL_NO_MPI.py
+index b291e73..ec71d42 100644
+--- a/src/Container/ScriptsTemplate/SALOME_CM_LOCAL_NO_MPI.py
++++ b/src/Container/ScriptsTemplate/SALOME_CM_LOCAL_NO_MPI.py
+@@ -19,6 +19,10 @@ def command(args):
+             else:
+                 cmd.append("mkdir -p %s && cd %s;" % (options.workdir, options.workdir))
+ 
++    if sys.platform == 'darwin':
++        # macOS: the command is run by /bin/sh, which loses DYLD_LIBRARY_PATH (SIP)
++        import salome_macos
++        cmd.append(salome_macos.dyldAssignment())
+     cmd.append(options.container)
+     cmd.append(options.container_name)
+ 
+diff --git a/src/Container/Test/testProxy.py b/src/Container/Test/testProxy.py
+index 8dbf6af..91553f3 100644
+--- a/src/Container/Test/testProxy.py
++++ b/src/Container/Test/testProxy.py
+@@ -133,6 +133,11 @@ ret = os.getcwd()
+             #
+             ret2 = ret2[0]
+             ret3 = pickle.loads( SALOME_PyNode.SeqByteReceiver(ret2).data() )
++            import sys
++            if sys.platform == 'darwin':
++                # macOS: /var is a symbolic link to /private/var and os.getcwd() in
++                # the container returns the resolved path: same directory
++                ret3, tmpdirname = os.path.realpath(ret3), os.path.realpath(str(tmpdirname))
+             self.assertEqual(ret3,str(tmpdirname)) # key point
+             #
+             cont.Shutdown()
+diff --git a/src/DSC/DSC_Python/calcium.i b/src/DSC/DSC_Python/calcium.i
+index b3e6a42..4f4b23c 100644
+--- a/src/DSC/DSC_Python/calcium.i
++++ b/src/DSC/DSC_Python/calcium.i
+@@ -120,7 +120,11 @@ typedef PyArrayObject ArrayObject;
+ /* Macros to extract array attributes.
+  */
+ #define is_array(a)            ((a) && PyArray_Check((PyArrayObject *)a))
++#if defined(__APPLE__)
++#define array_type(a)          (int)(PyArray_TYPE((PyArrayObject *)(a)))
++#else
+ #define array_type(a)          (int)(PyArray_TYPE(a))
++#endif
+ #define array_dimensions(a)    (((PyArrayObject *)a)->nd)
+ #define array_size(a,i)        (((PyArrayObject *)a)->dimensions[i])
+ #define array_is_contiguous(a) (PyArray_ISCONTIGUOUS(a))
+diff --git a/src/DSC/DSC_User/Datastream/AdjacentPredicate.hxx b/src/DSC/DSC_User/Datastream/AdjacentPredicate.hxx
+index 876bdba..c21fece 100644
+--- a/src/DSC/DSC_User/Datastream/AdjacentPredicate.hxx
++++ b/src/DSC/DSC_User/Datastream/AdjacentPredicate.hxx
+@@ -35,7 +35,11 @@
+ #include "DisplayPair.hxx"
+ 
+ template < typename T >
++#if defined(__APPLE__)
++struct AdjacentPredicate // std::binary_function was removed in C++17 (libc++)
++#else
+ struct AdjacentPredicate : public std::binary_function < T, T, bool > 
++#endif
+ {
+   T _value;
+   AdjacentPredicate(const T& value):_value(value){}
+@@ -46,9 +50,13 @@ struct AdjacentPredicate : public std::binary_function < T, T, bool >
+ 
+ // Pour les MAPs avec une clef sous forme de pair
+ template <typename T1, typename T2, typename T3>
++#if defined(__APPLE__)
++struct AdjacentPredicate<  std::pair<const std::pair<T1,T2>, T3 > >
++#else
+ struct AdjacentPredicate<  std::pair<const std::pair<T1,T2>, T3 > > : 
+   public std::binary_function < std::pair<const std::pair<T1,T2>, T3 >,
+                                 std::pair<const std::pair<T1,T2>, T3 >, bool > 
++#endif
+ {
+   std::pair<T1,T2> _value;
+   AdjacentPredicate(const std::pair<T1,T2> & value):_value(value){
+@@ -62,7 +70,11 @@ struct AdjacentPredicate<  std::pair<const std::pair<T1,T2>, T3 > > :
+ };
+ 
+ template <typename T1, typename T2>
++#if defined(__APPLE__)
++struct AdjacentPredicate<  std::pair<T1,T2> >
++#else
+ struct AdjacentPredicate<  std::pair<T1,T2> > : public std::binary_function < std::pair<T1,T2>, std::pair<T1,T2>, bool > 
++#endif
+ {
+   T1 _value;
+   AdjacentPredicate(const T1 & value):_value(value){
+diff --git a/src/DSC/DSC_User/Datastream/Calcium/CalciumC.c b/src/DSC/DSC_User/Datastream/Calcium/CalciumC.c
+index 51325bf..b8e93f2 100644
+--- a/src/DSC/DSC_User/Datastream/Calcium/CalciumC.c
++++ b/src/DSC/DSC_User/Datastream/Calcium/CalciumC.c
+@@ -43,6 +43,37 @@ InfoType ecp_fini_ (void * component, char* nomVar, int i);
+ InfoType ecp_efft_ (void * component, char* nomVar, float t);
+ InfoType ecp_effi_ (void * component, char* nomVar, int i);
+ 
++#if defined(__APPLE__)
++/* macOS: clang rejects implicit function declarations (C99 and later).
++   Prototypes of the C++ functions defined by CALCIUM_C2CPP_INTERFACE_CXX_
++   (see CalciumMacroCInterface.hxx and CalciumCInterface.hxx) */
++InfoType ecp_cd_  (void * component, char* instanceName);
++InfoType ecp_fin_ (void * component, int code);
++
++#define CALCIUM_C2CPP_INTERFACE_C_DECL_(_name,_timeType,_type)                          \
++  InfoType ecp_lecture_##_name (void * component, int dependencyType,                  \
++                                _timeType * ti, _timeType * tf, long * i,              \
++                                const char * const nomvar, size_t bufferLength,        \
++                                size_t * nRead, _type ** data );                       \
++  void ecp_lecture_##_name##_free ( _type * data);                                     \
++  InfoType ecp_ecriture_##_name (void * component, int dependencyType,                 \
++                                 _timeType * t, long i,                                \
++                                 const char * const nomvar, size_t bufferLength,       \
++                                 _type * data );
++
++CALCIUM_C2CPP_INTERFACE_C_DECL_(intc,float,int)
++CALCIUM_C2CPP_INTERFACE_C_DECL_(long,float,long)
++CALCIUM_C2CPP_INTERFACE_C_DECL_(integer,float,cal_int)
++CALCIUM_C2CPP_INTERFACE_C_DECL_(int2integer,float,int)
++CALCIUM_C2CPP_INTERFACE_C_DECL_(long2integer,float,long)
++CALCIUM_C2CPP_INTERFACE_C_DECL_(float,float,float)
++CALCIUM_C2CPP_INTERFACE_C_DECL_(double,double,double)
++CALCIUM_C2CPP_INTERFACE_C_DECL_(float2double,float,float)
++CALCIUM_C2CPP_INTERFACE_C_DECL_(bool,float,int)
++CALCIUM_C2CPP_INTERFACE_C_DECL_(cplx,float,float)
++CALCIUM_C2CPP_INTERFACE_C_DECL_(str,float,char*)
++#endif
++
+ /************************************/
+ /* INTERFACES DE LECTURE EN 0 COPIE */
+ /************************************/
+diff --git a/src/DSC/DSC_User/Datastream/FindKeyPredicate.hxx b/src/DSC/DSC_User/Datastream/FindKeyPredicate.hxx
+index 9e92ce9..b7d5bc2 100644
+--- a/src/DSC/DSC_User/Datastream/FindKeyPredicate.hxx
++++ b/src/DSC/DSC_User/Datastream/FindKeyPredicate.hxx
+@@ -35,7 +35,11 @@
+ #include "DisplayPair.hxx"
+ 
+ template < typename T >
++#if defined(__APPLE__)
++struct FindKeyPredicate // std::unary_function was removed in C++17 (libc++)
++#else
+ struct FindKeyPredicate : public std::unary_function < T, bool > 
++#endif
+ {
+   T _value;
+   FindKeyPredicate(const T& value):_value(value){}
+@@ -63,7 +67,11 @@ struct FindKeyPredicate : public std::unary_function < T, bool >
+ // };
+ 
+ template <typename T1, typename T2>
++#if defined(__APPLE__)
++struct FindKeyPredicate<  std::pair<T1,T2> >
++#else
+ struct FindKeyPredicate<  std::pair<T1,T2> > : public std::unary_function < std::pair<T1,T2>, bool > 
++#endif
+ {
+   T1 _value;
+   FindKeyPredicate(const T1 & value):_value(value){
+diff --git a/src/Launcher/SALOME_ExternalServerHandler.cxx b/src/Launcher/SALOME_ExternalServerHandler.cxx
+index 5770597..4de17b3 100644
+--- a/src/Launcher/SALOME_ExternalServerHandler.cxx
++++ b/src/Launcher/SALOME_ExternalServerHandler.cxx
+@@ -32,6 +32,10 @@
+ #ifndef WIN32
+ #include <sys/types.h>
+ #include <signal.h>
++#if defined(__APPLE__)
++#include <sys/proc.h>    // SZOMB
++#include <sys/sysctl.h>  // sysctl(KERN_PROC_PID), struct kinfo_proc
++#endif
+ #endif
+ 
+ unsigned SALOME_ExternalServerHandler::CNT = 0;
+@@ -81,6 +85,25 @@ void SALOME_ExternalServerHandler::ping()
+       std::ostringstream oss2; oss2 << "SALOME_ExternalServerHandler::ping : Fail to ping server " << _name << "\" with pid = " << _pid << " !";
+       throw SALOME_LauncherException(oss2.str());
+     }
++#if defined(__APPLE__)
++  // macOS: there is no /proc, the process state is given by sysctl()
++  {
++    int mib[4] = { CTL_KERN, KERN_PROC, KERN_PROC_PID, (int)_pid };
++    struct kinfo_proc info;
++    size_t len = sizeof(info);
++    if( sysctl(mib, 4, &info, &len, nullptr, 0) != 0 || len == 0 )
++      {
++        std::ostringstream oss2; oss2 << "SALOME_ExternalServerHandler::ping : Fail to ping server " << _name << "\" with pid = " << _pid << " during access of process status !";
++        throw SALOME_LauncherException(oss2.str());
++      }
++    if( info.kp_proc.p_stat == SZOMB )
++      {
++        std::ostringstream oss2; oss2 << "SALOME_ExternalServerHandler::ping : server " << _name << "\" with pid = " << _pid << " has been detected as a Zombie !";
++        throw SALOME_LauncherException(oss2.str());
++      }
++    return ;
++  }
++#endif
+   // check for a non zombie process
+   std::ostringstream statusFile;
+   statusFile << "/proc/" << _pid << "/status";
+@@ -123,7 +146,12 @@ SALOME::LongVec *SALOME_ExternalServerHandler::listOfChildrenPID()
+   const SALOME_CPythonHelper *pyh(_boss->getPyHelper());
+ #ifndef WIN32
+   std::ostringstream oss;
++#if defined(__APPLE__)
++  // macOS: "ps --ppid" is GNU procps only. pgrep exits with 1 if there is no child.
++  oss << "[int(elt) for elt in sp.run([\"pgrep\",\"-P\",\"" << _pid << "\"],stdout=sp.PIPE).stdout.split()]";
++#else
+   oss << "[int(elt) for elt in sp.check_output([\"ps\",\"-o\",\"pid=\",\"--ppid\",\"" << _pid << "\"]).split()]";
++#endif
+   std::vector<long> pids(pyh->evalVL(oss.str()));
+   std::size_t sz(pids.size());
+   ret->length(sz);
+diff --git a/src/Launcher/SALOME_ExternalServerLauncher.cxx b/src/Launcher/SALOME_ExternalServerLauncher.cxx
+index 4813170..08d5b8b 100644
+--- a/src/Launcher/SALOME_ExternalServerLauncher.cxx
++++ b/src/Launcher/SALOME_ExternalServerLauncher.cxx
+@@ -62,7 +62,12 @@ class ChdirRAII
+ {
+ public:
+ #ifndef WIN32
++#if defined(__APPLE__)
++  // macOS: get_current_dir_name() is glibc only, getcwd(nullptr,0) also returns a malloc'ed buffer
++  ChdirRAII(const std::string& wd):_wd(wd) { if(_wd.empty()) return ; char *pwd(getcwd(nullptr,0)); _od = pwd; free(pwd); chdir(_wd.c_str()); }
++#else
+   ChdirRAII(const std::string& wd):_wd(wd) { if(_wd.empty()) return ; char *pwd(get_current_dir_name()); _od = pwd; free(pwd); chdir(_wd.c_str()); }
++#endif
+   ~ChdirRAII() { if(_od.empty()) return ; chdir(_od.c_str()); }
+ #else
+ 	ChdirRAII(const std::string& wd) : _wd(wd) { 
+diff --git a/src/Launcher/Test/testCrashProofContainer.py b/src/Launcher/Test/testCrashProofContainer.py
+index 904f008..e320c8f 100644
+--- a/src/Launcher/Test/testCrashProofContainer.py
++++ b/src/Launcher/Test/testCrashProofContainer.py
+@@ -289,6 +289,9 @@ class testPerfLogManager1(unittest.TestCase):
+             ret0 = pickle.loads( SALOME_PyNode.SeqByteReceiver(ret[0]).data() )
+             self.assertEqual(ret0,54)
+             ret2 = pickle.loads( SALOME_PyNode.SeqByteReceiver(ret[1]).data() )
++            if os.uname().sysname == 'Darwin': # sys is not imported in this file
++                # /var is a symlink to /private/var : os.getcwd() in the container returns the resolved path
++                ret2, tmpdirname = os.path.realpath(ret2), os.path.realpath(str(tmpdirname))
+             self.assertEqual( ret2, str(tmpdirname) )
+             cont.Shutdown()
+ 
+diff --git a/src/LifeCycleCORBA/SALOME_LifeCycleCORBA.cxx b/src/LifeCycleCORBA/SALOME_LifeCycleCORBA.cxx
+index 6c7182d..0042ea2 100644
+--- a/src/LifeCycleCORBA/SALOME_LifeCycleCORBA.cxx
++++ b/src/LifeCycleCORBA/SALOME_LifeCycleCORBA.cxx
+@@ -605,6 +605,16 @@ void SALOME_LifeCycleCORBA::killOmniNames()
+   std::string python_exe;
+ 
+   python_exe = std::string("python3");
++#if defined(__APPLE__)
++  // macOS: if SALOME's Python is not first in PATH, "python3" is /usr/bin/python3,
++  // which does not know the SALOME modules (and loses DYLD_*, protected by SIP)
++  if ( const char* pyRoot = getenv("PYTHON_ROOT_DIR") )
++  {
++    std::string py = std::string(pyRoot) + "/bin/python3";
++    if ( access( py.c_str(), X_OK ) == 0 )
++      python_exe = py;
++  }
++#endif
+ 
+   if ( !portNumber.empty() )
+   {
+diff --git a/src/ParallelContainer/SALOME_ParallelComponent_i.cxx b/src/ParallelContainer/SALOME_ParallelComponent_i.cxx
+index 2785614..adbe531 100644
+--- a/src/ParallelContainer/SALOME_ParallelComponent_i.cxx
++++ b/src/ParallelContainer/SALOME_ParallelComponent_i.cxx
+@@ -287,10 +287,21 @@ bool Engines_Parallel_Component_i::Kill_impl()
+ 
+   bool RetVal = false ;
+ #ifndef WIN32
++#if defined(__APPLE__)
++  // macOS: pthread_t is a pointer type, ordered comparison with 0 is not allowed
++  if ( _ThreadId && !pthread_equal( pthread_self() , _ThreadId ) )
++#else
+   if ( _ThreadId > 0 && pthread_self() != _ThreadId )
++#endif
+     {
+       RetVal = Killer( _ThreadId , SIGUSR2 ) ;
++#if defined(__APPLE__)
++      // pthread_t is a pointer on macOS: (pthread_t)-1 would still be seen as a
++      // running thread and given to pthread_kill()/pthread_cancel() later
++      _ThreadId = 0 ;
++#else
+       _ThreadId = (pthread_t ) -1 ;
++#endif
+     }
+ 
+ #else
+@@ -329,10 +340,21 @@ bool Engines_Parallel_Component_i::Stop_impl()
+ 
+   bool RetVal = false ;
+ #ifndef WIN32
++#if defined(__APPLE__)
++  // macOS: pthread_t is a pointer type, ordered comparison with 0 is not allowed
++  if ( _ThreadId && !pthread_equal( pthread_self() , _ThreadId ) )
++#else
+   if ( _ThreadId > 0 && pthread_self() != _ThreadId )
++#endif
+     {
+       RetVal = Killer( _ThreadId , 0 ) ;
++#if defined(__APPLE__)
++      // pthread_t is a pointer on macOS: (pthread_t)-1 would still be seen as a
++      // running thread and given to pthread_kill()/pthread_cancel() later
++      _ThreadId = 0 ;
++#else
+       _ThreadId = (pthread_t ) -1 ;
++#endif
+     }
+ #else
+   if ( _ThreadId > 0 && pthread_self().p != _ThreadId->p )
+@@ -368,7 +390,12 @@ bool Engines_Parallel_Component_i::Suspend_impl()
+ 
+   bool RetVal = false ;
+ #ifndef WIN32
++#if defined(__APPLE__)
++  // macOS: pthread_t is a pointer type, ordered comparison with 0 is not allowed
++  if ( _ThreadId && !pthread_equal( pthread_self() , _ThreadId ) )
++#else
+   if ( _ThreadId > 0 && pthread_self() != _ThreadId )
++#endif
+ #else
+   if ( _ThreadId > 0 && pthread_self().p != _ThreadId->p )
+ #endif
+@@ -414,7 +441,12 @@ bool Engines_Parallel_Component_i::Resume_impl()
+ #endif
+   bool RetVal = false ;
+ #ifndef WIN32
++#if defined(__APPLE__)
++  // macOS: pthread_t is a pointer type, ordered comparison with 0 is not allowed
++  if ( _ThreadId && !pthread_equal( pthread_self() , _ThreadId ) )
++#else
+   if ( _ThreadId > 0 && pthread_self() != _ThreadId )
++#endif
+ #else
+   if ( _ThreadId > 0 && pthread_self().p != _ThreadId->p )
+ #endif
+@@ -443,10 +475,18 @@ CORBA::Long Engines_Parallel_Component_i::CpuUsed_impl()
+   long cpu = 0 ;
+   if ( _ThreadId || _Executed )
+     {
++#if defined(__APPLE__)
++    if ( _ThreadId )
++#else
+     if ( _ThreadId > 0 )
++#endif
+       {
+ #ifndef WIN32
++#if defined(__APPLE__)
++      if ( !pthread_equal( pthread_self() , _ThreadId ) )
++#else
+       if ( pthread_self() != _ThreadId )
++#endif
+ #else
+       if ( pthread_self().p != _ThreadId->p )
+ #endif
+diff --git a/src/ParallelContainer/SALOME_ParallelContainerNodeDummy.cxx b/src/ParallelContainer/SALOME_ParallelContainerNodeDummy.cxx
+index 25d27d2..4fff1a3 100644
+--- a/src/ParallelContainer/SALOME_ParallelContainerNodeDummy.cxx
++++ b/src/ParallelContainer/SALOME_ParallelContainerNodeDummy.cxx
+@@ -115,7 +115,9 @@ int main(int argc, char* argv[])
+   {
+     setsig(SIGSEGV,&Handler);
+     set_terminate(&terminateHandler);
++#if !defined(__APPLE__) // macOS (libc++): std::set_unexpected was removed in C++17
+     set_unexpected(&unexpectedHandler);
++#endif
+   }
+ 
+   // Initialise the ORB.
+diff --git a/src/ParallelContainer/SALOME_ParallelContainerNodeMpi.cxx b/src/ParallelContainer/SALOME_ParallelContainerNodeMpi.cxx
+index 1aff2ac..f5fc36b 100644
+--- a/src/ParallelContainer/SALOME_ParallelContainerNodeMpi.cxx
++++ b/src/ParallelContainer/SALOME_ParallelContainerNodeMpi.cxx
+@@ -128,7 +128,9 @@ int main(int argc, char* argv[])
+     setsig(SIGSEGV,&Handler);
+     set_terminate(&terminateHandler);
+     //set_terminate(__gnu_cxx::__verbose_terminate_handler);
++#if !defined(__APPLE__) // macOS (libc++): std::set_unexpected was removed in C++17
+     set_unexpected(&unexpectedHandler);
++#endif
+   }
+ #endif
+ 
+diff --git a/src/ParallelContainer/SALOME_ParallelContainerProxyMpi.cxx b/src/ParallelContainer/SALOME_ParallelContainerProxyMpi.cxx
+index cdfff2d..91246a6 100644
+--- a/src/ParallelContainer/SALOME_ParallelContainerProxyMpi.cxx
++++ b/src/ParallelContainer/SALOME_ParallelContainerProxyMpi.cxx
+@@ -131,8 +131,12 @@ int main(int argc, char* argv[])
+     std::cerr << "Unexpected: unexpected exception !"  << std::endl;
+     setsig(SIGSEGV,&Handler);
+     //set_terminate(&terminateHandler);
++#if defined(__APPLE__)
++    set_terminate(&terminateHandler); // __gnu_cxx:: is libstdc++ only (not in libc++)
++#else
+     set_terminate(__gnu_cxx::__verbose_terminate_handler);
+     set_unexpected(&unexpectedHandler);
++#endif
+   }
+ #endif
+ 
+diff --git a/src/SALOMESDS/SALOMESDS_KeyWaiter.cxx b/src/SALOMESDS/SALOMESDS_KeyWaiter.cxx
+index a0c5210..05dd830 100644
+--- a/src/SALOMESDS/SALOMESDS_KeyWaiter.cxx
++++ b/src/SALOMESDS/SALOMESDS_KeyWaiter.cxx
+@@ -29,7 +29,12 @@ using namespace SALOMESDS;
+ 
+ KeyWaiter::KeyWaiter(PickelizedPyObjServer *var, const SALOME::ByteVec& keyVal):_var(var),_ze_key(0),_ze_value(0)
+ {
++#if defined(__APPLE__)
++  _sem=dispatch_semaphore_create(0);// put value to 0 to lock by default
++  if(!_sem)
++#else
+   if(sem_init(&_sem,0,0)!=0)// put value to 0 to lock by default
++#endif
+     throw Exception("KeyWaiter constructor : Error on initialization of semaphore !");
+   if(!var)
+     throw Exception("KeyWaiter constructor : Invalid glob var is NULL !");
+@@ -72,6 +77,9 @@ KeyWaiter::~KeyWaiter()
+   Py_XDECREF(_ze_key);
+   if(_ze_value)
+     Py_XDECREF(_ze_value);
++#if defined(__APPLE__)
++  dispatch_release(_sem);
++#endif
+ }
+ 
+ PortableServer::POA_var KeyWaiter::getPOA() const
+@@ -85,7 +93,11 @@ PortableServer::POA_var KeyWaiter::getPOA() const
+  */
+ void KeyWaiter::waitFor()
+ {
++#if defined(__APPLE__)
++  dispatch_semaphore_wait(_sem,DISPATCH_TIME_FOREVER);
++#else
+   sem_wait(&_sem);
++#endif
+   if(!_ze_value)
+     throw Exception("KeyWaiter::waitFor : internal error 1 !");
+ }
+@@ -133,9 +145,13 @@ void KeyWaiter::valueJustCome(PyObject *val)
+ 
+ void KeyWaiter::go()
+ {
++#if defined(__APPLE__)
++  dispatch_semaphore_signal(_sem);// cannot fail
++#else
+   if(sem_post(&_sem)!=0)
+     {
+       std::ostringstream oss; oss << "KeyWaiter::go : error on post of semaphore ! ";
+       throw Exception(oss.str());
+     }
++#endif
+ }
+diff --git a/src/SALOMESDS/SALOMESDS_KeyWaiter.hxx b/src/SALOMESDS/SALOMESDS_KeyWaiter.hxx
+index a4fe67a..affe2d5 100644
+--- a/src/SALOMESDS/SALOMESDS_KeyWaiter.hxx
++++ b/src/SALOMESDS/SALOMESDS_KeyWaiter.hxx
+@@ -31,7 +31,12 @@
+ 
+ #include <Python.h>
+ 
++#if defined(__APPLE__)
++// macOS: unnamed POSIX semaphores (sem_init) are not implemented
++#include <dispatch/dispatch.h>
++#else
+ #include <semaphore.h>
++#endif
+ 
+ namespace SALOMESDS
+ {
+@@ -56,7 +61,11 @@ namespace SALOMESDS
+     PickelizedPyObjServer *_var;
+     PyObject *_ze_key;
+     PyObject *_ze_value;
++#if defined(__APPLE__)
++    dispatch_semaphore_t _sem;
++#else
+     sem_t _sem;
++#endif
+   };
+ }
+ 
+diff --git a/src/SALOMETraceCollector/SALOMETraceCollector.cxx b/src/SALOMETraceCollector/SALOMETraceCollector.cxx
+index 656a063..137e71b 100644
+--- a/src/SALOMETraceCollector/SALOMETraceCollector.cxx
++++ b/src/SALOMETraceCollector/SALOMETraceCollector.cxx
+@@ -58,12 +58,22 @@ BaseTraceCollector* SALOMETraceCollector::instance()
+         {                                      // the lock after the first test
+           BaseTraceCollector* myInstance = new SALOMETraceCollector();
+ 
++#if defined(__APPLE__)
++          if (_sem)                            // semaphore of a previous instance
++            dispatch_release(_sem);
++          _sem = dispatch_semaphore_create(0); // to wait until run thread is initialized
++#else
+           sem_init(&_sem,0,0); // to wait until run thread is initialized
++#endif
+           pthread_t traceThread;
+           int bid = 0;
+           pthread_create(&traceThread, NULL,
+                                    SALOMETraceCollector::run, &bid);
++#if defined(__APPLE__)
++          dispatch_semaphore_wait(_sem, DISPATCH_TIME_FOREVER);
++#else
+           sem_wait(&_sem);
++#endif
+           _singleton = myInstance; // _singleton known only when init done
+         }
+       pthread_mutex_unlock(&_singletonMutex); // release lock
+@@ -86,7 +96,11 @@ void* SALOMETraceCollector::run(void* /*bid*/)
+ {
+   _threadId = new pthread_t;
+   *_threadId = pthread_self();
++#if defined(__APPLE__)
++  dispatch_semaphore_signal(_sem);
++#else
+   sem_post(&_sem); // unlock instance
++#endif
+ 
+   LocalTraceBufferPool* myTraceBuffer = LocalTraceBufferPool::instance();
+   LocalTrace_TraceInfo myTrace;
+diff --git a/src/TestContainer/CMakeLists.txt b/src/TestContainer/CMakeLists.txt
+index ba395a8..b796e50 100755
+--- a/src/TestContainer/CMakeLists.txt
++++ b/src/TestContainer/CMakeLists.txt
+@@ -45,7 +45,7 @@ SET(COMMON_LIBS
+   SalomeIDLKernel
+ )
+ 
+-IF(WIN32)
++IF(WIN32 OR APPLE)
+   LIST (APPEND COMMON_LIBS
+      ArgvKeeper
+      SalomeContainer
+@@ -57,7 +57,7 @@ IF(WIN32)
+      SalomeGenericObj
+      SalomeIDLKernel
+   )
+-ENDIF(WIN32)
++ENDIF(WIN32 OR APPLE)
+ ADD_DEFINITIONS(${OMNIORB_DEFINITIONS})
+ 
+ ADD_LIBRARY(SalomeTestComponentEngine ${SalomeTestComponentEngine_SOURCES})
+diff --git a/src/Utils/Utils_ExceptHandlers.hxx b/src/Utils/Utils_ExceptHandlers.hxx
+index 5776adc..77966cc 100644
+--- a/src/Utils/Utils_ExceptHandlers.hxx
++++ b/src/Utils/Utils_ExceptHandlers.hxx
+@@ -38,6 +38,13 @@ typedef void (*PVF)();
+ class UTILS_EXPORT Unexpect { //save / retrieve unexpected exceptions treatment
+   PVF old;
+   public :
++#if defined(__APPLE__)
++    // macOS (libc++): std::set_unexpected was removed in C++17 (dynamic exception
++    // specifications no longer exist, so the unexpected handler can never be
++    // called). Unexpect is kept as a no-op for source compatibility.
++    Unexpect( PVF ) : old(nullptr) {}
++  ~Unexpect() {}
++#else
+ #ifndef WIN32
+     Unexpect( PVF f ) 
+       { old = std::set_unexpected(f); }
+@@ -47,6 +54,7 @@ class UTILS_EXPORT Unexpect { //save / retrieve unexpected exceptions treatment
+       { old = ::set_unexpected(f); }
+   ~Unexpect() { ::set_unexpected(old); }
+ #endif
++#endif // __APPLE__
+ };
+ 
+ class UTILS_EXPORT Terminate {//save / retrieve terminate function
+diff --git a/src/Utils/Utils_ORB_INIT.cxx b/src/Utils/Utils_ORB_INIT.cxx
+index 8eb9fab..8b3f97f 100644
+--- a/src/Utils/Utils_ORB_INIT.cxx
++++ b/src/Utils/Utils_ORB_INIT.cxx
+@@ -37,6 +37,39 @@
+ # include <vector>
+ #include <mutex>
+ 
++#if defined(__APPLE__)
++#include <cstdlib>
++#include <omnithread.h>
++
++namespace
++{
++  // macOS: the default stack of a secondary thread is 512 KB (8 MB on Linux).
++  // CORBA calls (e.g. a mesh computation in a container) run in omniORB
++  // threads: give them a Linux-like stack. omni_thread::stacksize() is a
++  // process-wide default used for the threads spawned afterwards, so it is set
++  // when libOpUtil is loaded, before omniORB creates its threads, whoever
++  // initializes the ORB (C++ ORB_INIT or omniORBpy).
++  // SALOME_THREAD_STACK_SIZE_MB (>= 1) changes the size.
++  struct AppleOmniThreadStackSize
++  {
++    AppleOmniThreadStackSize()
++    {
++      unsigned long sizeMB = 8;
++      if ( const char* env = std::getenv( "SALOME_THREAD_STACK_SIZE_MB" ) )
++      {
++        long v = std::strtol( env, nullptr, 10 );
++        if ( v >= 1 )
++          sizeMB = (unsigned long) v;
++      }
++      const unsigned long size = sizeMB * 1024 * 1024; // multiple of the page size
++      if ( omni_thread::stacksize() < size )             // keep a larger value set elsewhere
++        omni_thread::stacksize( size );
++    }
++  };
++  const AppleOmniThreadStackSize theAppleOmniThreadStackSize;
++}
++#endif
++
+ ORB_INIT::ORB_INIT( void ): _orb( CORBA::ORB::_nil() )
+ {
+ }

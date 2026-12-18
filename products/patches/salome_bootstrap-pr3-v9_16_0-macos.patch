@@ -1,0 +1,162 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 760fab0..7d8e27c 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -149,3 +149,17 @@ INSTALL(EXPORT ${PROJECT_NAME}TargetGroup DESTINATION "${BOOTSTRAP_INSTALL_CMAKE
+ INSTALL(PROGRAMS salome 
+         DESTINATION ${CMAKE_INSTALL_PREFIX})
+ install(DIRECTORY ${PROJECT_BINARY_DIR}/ext_mng DESTINATION ${CMAKE_INSTALL_PREFIX})
++
++# macOS: relative rpaths (@loader_path) at the end of the installation, once all
++# the binaries are installed. With CMP0082 NEW, the install rules of the
++# ADD_SUBDIRECTORY() calls run where they are declared, so this rule, the last
++# one of the top-level directory, runs after those of __RUN_SALOME__ and
++# __SALOME_BOOTSTRAP__ (with OLD, the top-level rules run first).
++# The INSTALL_RPATH "$ORIGIN..." of the targets resolve nothing on macOS: dyld
++# does not know $ORIGIN (_KernelBasis.so: "Library not loaded: @rpath/libKERNELBasics.dylib").
++IF(APPLE)
++  INCLUDE(${CONFIGURATION_ROOT_DIR}/cmake/ConfigureRPath.cmake)
++  CMAKE_POLICY(SET CMP0082 NEW)
++  INCLUDE(${CONFIGURATION_ROOT_DIR}/cmake/ConfigureRPathPostEx.cmake)
++  CONFIGURE_RPATH_POST_INSTALL("${ABS_APPLI_PATH}")
++ENDIF(APPLE)
+diff --git a/__RUN_SALOME__/SALOMELocalTrace/BaseTraceCollector.cxx b/__RUN_SALOME__/SALOMELocalTrace/BaseTraceCollector.cxx
+index 24408cc..91ce35e 100644
+--- a/__RUN_SALOME__/SALOMELocalTrace/BaseTraceCollector.cxx
++++ b/__RUN_SALOME__/SALOMELocalTrace/BaseTraceCollector.cxx
+@@ -42,7 +42,11 @@ pthread_mutex_t BaseTraceCollector::_singletonMutex;
+ pthread_mutex_t BaseTraceCollector::_singletonMutex =
+   PTHREAD_MUTEX_INITIALIZER;
+ #endif
++#if defined(__APPLE__)
++dispatch_semaphore_t BaseTraceCollector::_sem = 0;
++#else
+ sem_t BaseTraceCollector::_sem;
++#endif
+ int BaseTraceCollector::_threadToClose = 0;
+ pthread_t* BaseTraceCollector::_threadId = 0; // used to control single run
+ 
+diff --git a/__RUN_SALOME__/SALOMELocalTrace/BaseTraceCollector.hxx b/__RUN_SALOME__/SALOMELocalTrace/BaseTraceCollector.hxx
+index 39eef65..c943636 100644
+--- a/__RUN_SALOME__/SALOMELocalTrace/BaseTraceCollector.hxx
++++ b/__RUN_SALOME__/SALOMELocalTrace/BaseTraceCollector.hxx
+@@ -31,7 +31,12 @@
+ #include "SALOME_LocalTrace.hxx"
+ 
+ #include <pthread.h>
++#if defined(__APPLE__)
++// macOS: unnamed POSIX semaphores (sem_init) are not implemented
++#include <dispatch/dispatch.h>
++#else
+ #include <semaphore.h>
++#endif
+ 
+ //! See derived Classes in SALOMELocalTrace for usage without CORBA,
+ //! see derived Classes in SALOMETraceCollector for usage with CORBA.
+@@ -48,7 +53,11 @@ class SALOMELOCALTRACE_EXPORT BaseTraceCollector
+   static BaseTraceCollector* _singleton;
+   static pthread_mutex_t _singletonMutex;
+   static pthread_t* _threadId;
++#if defined(__APPLE__)
++  static dispatch_semaphore_t _sem;
++#else
+   static sem_t _sem;
++#endif
+ };
+ 
+ #endif
+diff --git a/__RUN_SALOME__/SALOMELocalTrace/FileTraceCollector.cxx b/__RUN_SALOME__/SALOMELocalTrace/FileTraceCollector.cxx
+index f1424c8..1b6fc37 100644
+--- a/__RUN_SALOME__/SALOMELocalTrace/FileTraceCollector.cxx
++++ b/__RUN_SALOME__/SALOMELocalTrace/FileTraceCollector.cxx
+@@ -60,12 +60,22 @@ BaseTraceCollector* FileTraceCollector::instance(const char *fileName)
+           _fileName = fileName;
+           DEVTRACE(" _fileName: " << _fileName);
+ 
++#if defined(__APPLE__)
++          if (_sem)                            // semaphore of a previous instance
++            dispatch_release(_sem);
++          _sem = dispatch_semaphore_create(0); // to wait until run thread is initialized
++#else
+           sem_init(&_sem,0,0); // to wait until run thread is initialized
++#endif
+           pthread_t traceThread;
+           int bid = 0;
+           pthread_create(&traceThread, NULL,
+                                    FileTraceCollector::run, &bid);
++#if defined(__APPLE__)
++          dispatch_semaphore_wait(_sem, DISPATCH_TIME_FOREVER);
++#else
+           sem_wait(&_sem);
++#endif
+           _singleton = myInstance; // _singleton known only when init done
+           DEVTRACE("FileTraceCollector:: instance()-end");
+         }
+@@ -90,7 +100,11 @@ void* FileTraceCollector::run(void* /*bid*/)
+   //DEVTRACE("init run");
+   _threadId = new pthread_t;
+   *_threadId = pthread_self();
++#if defined(__APPLE__)
++  dispatch_semaphore_signal(_sem); // unlock instance
++#else
+   sem_post(&_sem); // unlock instance
++#endif
+ 
+   LocalTraceBufferPool* myTraceBuffer = LocalTraceBufferPool::instance();
+   LocalTrace_TraceInfo myTrace;
+diff --git a/__RUN_SALOME__/SALOMELocalTrace/LocalTraceBufferPool.cxx b/__RUN_SALOME__/SALOMELocalTrace/LocalTraceBufferPool.cxx
+index 3c1142a..33850ea 100644
+--- a/__RUN_SALOME__/SALOMELocalTrace/LocalTraceBufferPool.cxx
++++ b/__RUN_SALOME__/SALOMELocalTrace/LocalTraceBufferPool.cxx
+@@ -309,7 +309,12 @@ LocalTraceBufferPool::LocalTraceBufferPool()
+   int ret;
+ #ifdef __APPLE__
+   dispatch_semaphore_t* sem1 = &_freeBufferSemaphore, *sem2 = &_fullBufferSemaphore;
+-  *sem1 = dispatch_semaphore_create(TRACE_BUFFER_SIZE);
++  // Created at 0 then signaled TRACE_BUFFER_SIZE times: libdispatch crashes
++  // ("Semaphore object deallocated while in use") when a semaphore is released
++  // with a value lower than its creation value, i.e. at exit if traces are pending.
++  *sem1 = dispatch_semaphore_create(0);
++  for (int i=0; i<TRACE_BUFFER_SIZE; i++)
++    dispatch_semaphore_signal(*sem1);
+   *sem2 = dispatch_semaphore_create(0);
+ #else
+   ret=sem_init(&_freeBufferSemaphore, 0, TRACE_BUFFER_SIZE); // all buffer free
+diff --git a/__RUN_SALOME__/SALOMELocalTrace/LocalTraceCollector.cxx b/__RUN_SALOME__/SALOMELocalTrace/LocalTraceCollector.cxx
+index 1b6aa20..9cea86c 100644
+--- a/__RUN_SALOME__/SALOMELocalTrace/LocalTraceCollector.cxx
++++ b/__RUN_SALOME__/SALOMELocalTrace/LocalTraceCollector.cxx
+@@ -54,11 +54,21 @@ BaseTraceCollector* LocalTraceCollector::instance()
+         {                                      // the lock after the first test
+           BaseTraceCollector* myInstance = new LocalTraceCollector();
+ 
++#if defined(__APPLE__)
++          if (_sem)                            // semaphore of a previous instance
++            dispatch_release(_sem);
++          _sem = dispatch_semaphore_create(0); // to wait until run thread is initialized
++#else
+           sem_init(&_sem,0,0); // to wait until run thread is initialized
++#endif
+           pthread_t traceThread;
+           pthread_create(&traceThread, NULL,
+                                    LocalTraceCollector::run, NULL);
++#if defined(__APPLE__)
++          dispatch_semaphore_wait(_sem, DISPATCH_TIME_FOREVER);
++#else
+           sem_wait(&_sem);
++#endif
+           _singleton = myInstance; // _singleton known only when init done
+         }
+       pthread_mutex_unlock(&_singletonMutex); // release lock
+@@ -81,7 +91,11 @@ void* LocalTraceCollector::run(void* /*bid*/)
+ {
+   _threadId = new pthread_t;
+   *_threadId = pthread_self();
++#if defined(__APPLE__)
++  dispatch_semaphore_signal(_sem); // unlock instance
++#else
+   sem_post(&_sem); // unlock instance
++#endif
+ 
+   LocalTraceBufferPool* myTraceBuffer = LocalTraceBufferPool::instance();
+   LocalTrace_TraceInfo myTrace;

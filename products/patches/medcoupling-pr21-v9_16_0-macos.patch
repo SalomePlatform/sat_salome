@@ -1,0 +1,905 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 43e9414..54b72ee 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -63,6 +63,28 @@ message(
+ # ==============
+ include(SalomeSetupPlatform)
+ 
++if(APPLE)
++  # cmake_minimum_required(2.8) leaves CMP0042 OLD: installed dylibs would get a
++  # bare install name (e.g. "libmedpartitionercpp.dylib") that dyld cannot resolve.
++  # Use @rpath install names and embed the install lib dir plus the dirs of all
++  # linked prerequisites (hdf5, medfile, scotch...) so no DYLD_LIBRARY_PATH is needed.
++  set(CMAKE_MACOSX_RPATH ON)
++  # append: keep what SalomeSetupPlatform may already have set
++  list(APPEND CMAKE_INSTALL_RPATH "${CMAKE_INSTALL_PREFIX}/lib")
++  set(CMAKE_INSTALL_RPATH_USE_LINK_PATH ON)
++  # 4. Python extension modules (SWIG, MODULE libraries) do not link libpython:
++  # its symbols are taken from the process that imports them (python3 or a
++  # SALOME container). Linking it could load a second interpreter.
++  set(CMAKE_MODULE_LINKER_FLAGS "${CMAKE_MODULE_LINKER_FLAGS} -undefined dynamic_lookup")
++  # clang contracts a*b+c into one FMA instruction (-ffp-contract=on by default),
++  # always available on Apple Silicon: results then differ in the last bits from
++  # Linux x86_64 (gcc, no FMA), which is enough to flip geometric decisions taken
++  # on exact boundaries (point on an edge, half circle +/-pi...) and to break the
++  # tests whose reference values come from Linux. Keep separate mul and add.
++  set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -ffp-contract=off")
++  set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -ffp-contract=off")
++endif()
++
+ # [ABN]: use the below for aggressive code quality check: if( EXISTS "aaaa")
+ # add_definitions(-Weverything)
+ # add_definitions(-Wno-inconsistent-missing-override)
+@@ -240,15 +262,36 @@ endif(MEDCOUPLING_ENABLE_RENUMBER)
+ 
+ if(MEDCOUPLING_ENABLE_SHAPERECOGN)
+   if(UNIX)
+-    set(CBLAS_ROOT_DIR
+-        $ENV{CBLAS_ROOT_DIR}
+-        CACHE PATH "Path to the LAPACK/CBLAS.")
+-    if(CBLAS_ROOT_DIR)
+-      list(APPEND CMAKE_PREFIX_PATH "${CBLAS_ROOT_DIR}")
+-      find_package(CBLAS REQUIRED)
+-    else(CBLAS_ROOT_DIR)
+-      find_package(BLAS REQUIRED)
+-    endif(CBLAS_ROOT_DIR)
++    if (NOT APPLE)
++        set(CBLAS_ROOT_DIR
++            $ENV{CBLAS_ROOT_DIR}
++            CACHE PATH "Path to the LAPACK/CBLAS.")
++        if(CBLAS_ROOT_DIR)
++          list(APPEND CMAKE_PREFIX_PATH "${CBLAS_ROOT_DIR}")
++          find_package(CBLAS REQUIRED)
++        else(CBLAS_ROOT_DIR)
++          find_package(BLAS REQUIRED)
++        endif(CBLAS_ROOT_DIR)
++    else()
++        set(OPENBLAS_ROOT_DIR
++            $ENV{OPENBLAS_ROOT_DIR}
++            CACHE PATH "Path to the OpenBLAS.")
++        if(OPENBLAS_ROOT_DIR)
++          list(APPEND CMAKE_PREFIX_PATH "${OPENBLAS_ROOT_DIR}")
++          find_package(OpenBLAS REQUIRED)
++        else(OPENBLAS_ROOT_DIR)
++          # OpenBLAS may also be reachable through CMAKE_PREFIX_PATH
++          find_package(OpenBLAS QUIET)
++          if(NOT OpenBLAS_FOUND)
++            message(FATAL_ERROR "Could not find OpenBLAS: set OPENBLAS_ROOT_DIR")
++          endif()
++        endif(OPENBLAS_ROOT_DIR)
++        # FindLAPACK would pick Accelerate first on Apple: LAPACKE comes from
++        # OpenBLAS, so take LAPACK/BLAS from it too (one implementation only)
++        if(NOT BLA_VENDOR)
++          set(BLA_VENDOR OpenBLAS)
++        endif()
++    endif(NOT APPLE)
+     set(LAPACK_ROOT_DIR
+         $ENV{LAPACK_ROOT_DIR}
+         CACHE PATH "Path to the LAPACKE")
+@@ -259,13 +302,30 @@ if(MEDCOUPLING_ENABLE_SHAPERECOGN)
+       list(APPEND CMAKE_PREFIX_PATH "${LAPACK_ROOT_DIR}")
+     endif(LAPACK_ROOT_DIR)
+     find_package(LAPACK REQUIRED)
+-    find_library(LAPACKE_LIB NAMES lapacke REQUIRED)
++    if (NOT APPLE)
++        find_library(LAPACKE_LIB NAMES lapacke REQUIRED)
++    else()
++        if(OpenBLAS_LIBRARIES)
++          # library found by find_package(OpenBLAS) itself
++          set(LAPACKE_LIB ${OpenBLAS_LIBRARIES})
++        else()
++          find_library(LAPACKE_LIB NAMES openblas REQUIRED)
++        endif()
++    endif(NOT APPLE)
+     set(LAPACK_LIBRARIES ${LAPACKE_LIB} ${LAPACK_LIBRARIES} ${BLAS_LIBRARIES}
+                          ${CBLAS_LIBRARIES})
+-    find_path(
+-      LAPACKE_INCLUDE_DIRS
+-      NAMES lapacke.h
+-      HINTS ${LAPACK_LIBRARIES})
++
++    if (NOT APPLE)
++        find_path(
++          LAPACKE_INCLUDE_DIRS
++          NAMES lapacke.h
++          HINTS ${LAPACK_LIBRARIES})
++    else()
++        find_path(
++          LAPACKE_INCLUDE_DIRS
++          NAMES lapacke.h
++          HINTS ${OpenBLAS_INCLUDE_DIRS})
++    endif(NOT APPLE)
+     if(LAPACK_FOUND)
+       message(STATUS "Lapacke libraries: ${LAPACK_LIBRARIES}")
+       message(STATUS "Lapacke include dirs: ${LAPACKE_INCLUDE_DIRS}")
+@@ -341,6 +401,11 @@ if(MEDCOUPLING_ENABLE_PYTHON)
+   if(MEDCOUPLING_SWIG4_COMPAT)
+     list(APPEND CMAKE_SWIG_FLAGS "-DMEDCOUPLING_SWIG4_COMPAT")
+   endif()
++  if(APPLE)
++    # mcIdType (std::int64_t) is "long long" on macOS: every .i file must see
++    # the APPLE typedefs of MEDCouplingCommon.i, not only those tagged one by one
++    list(APPEND CMAKE_SWIG_FLAGS "-DAPPLE")
++  endif()
+ endif(MEDCOUPLING_ENABLE_PYTHON)
+ 
+ if(MEDCOUPLING_BUILD_DOC)
+@@ -422,6 +487,26 @@ mark_as_advanced(
+ mark_as_advanced(MEDCOUPLING_INSTALL_PYTHON MEDCOUPLING_INSTALL_PYTHON_SHARED
+                  MEDCOUPLING_INSTALL_RES_DATA MEDCOUPLING_INSTALL_DOC)
+ 
++if(APPLE)
++  # Relative rpaths to the MEDCoupling libs, from every install dir holding
++  # binaries: the install keeps working once moved (DMG), the absolute
++  # entries above only serve on the build machine.
++  set(_mc_bin_dirs ${MEDCOUPLING_INSTALL_LIBS} ${MEDCOUPLING_INSTALL_BINS}
++                   ${MEDCOUPLING_INSTALL_TESTS})
++  if(MEDCOUPLING_ENABLE_PYTHON)
++    list(APPEND _mc_bin_dirs ${MEDCOUPLING_INSTALL_PYTHON})
++  endif()
++  foreach(_mc_dir ${_mc_bin_dirs})
++    file(RELATIVE_PATH _mc_rel "/_root_/${_mc_dir}" "/_root_/${MEDCOUPLING_INSTALL_LIBS}")
++    if("${_mc_rel}" STREQUAL "")
++      list(APPEND CMAKE_INSTALL_RPATH "@loader_path")
++    else()
++      list(APPEND CMAKE_INSTALL_RPATH "@loader_path/${_mc_rel}")
++    endif()
++  endforeach()
++  list(REMOVE_DUPLICATES CMAKE_INSTALL_RPATH)
++endif()
++
+ # Header configuration
+ # ====================
+ salome_configure_file(MEDCoupling_version.h.in MEDCoupling_version.h INSTALL
+diff --git a/doc/user/images/cartesian.py b/doc/user/images/cartesian.py
+index d8bf856..819923e 100644
+--- a/doc/user/images/cartesian.py
++++ b/doc/user/images/cartesian.py
+@@ -75,7 +75,7 @@ ipar.append("AP_MODULES_LIST", "Mesh")
+ 
+ import sys
+ 
+-if sys.platform == "win32":
++if sys.platform in ("win32", "darwin"):
+     from MEDCouplingCompat import *
+ else:
+     from MEDCoupling import *
+diff --git a/doc/user/images/curvelinear.py b/doc/user/images/curvelinear.py
+index dacba2c..583fa5b 100644
+--- a/doc/user/images/curvelinear.py
++++ b/doc/user/images/curvelinear.py
+@@ -75,7 +75,7 @@ ipar.append("AP_MODULES_LIST", "Mesh")
+ 
+ import sys
+ 
+-if sys.platform == "win32":
++if sys.platform in ("win32", "darwin"):
+     from MEDCouplingCompat import *
+ else:
+     from MEDCoupling import *
+diff --git a/doc/user/images/extractSlice3D.py b/doc/user/images/extractSlice3D.py
+index dee648c..a4186b7 100644
+--- a/doc/user/images/extractSlice3D.py
++++ b/doc/user/images/extractSlice3D.py
+@@ -34,7 +34,7 @@ ipar.append("AP_MODULES_LIST", "ParaViS")
+ 
+ import sys
+ 
+-if sys.platform == "win32":
++if sys.platform in ("win32", "darwin"):
+     from MEDCouplingCompat import *
+ else:
+     from MEDCoupling import *
+diff --git a/doc/user/images/extract_mesh_fetched_nodes.py b/doc/user/images/extract_mesh_fetched_nodes.py
+index 446d14b..f3c00b9 100644
+--- a/doc/user/images/extract_mesh_fetched_nodes.py
++++ b/doc/user/images/extract_mesh_fetched_nodes.py
+@@ -74,7 +74,7 @@ ipar.append(
+ ipar.append("AP_MODULES_LIST", "Mesh")
+ 
+ 
+-if sys.platform == "win32":
++if sys.platform in ("win32", "darwin"):
+     from MEDCouplingCompat import *
+ else:
+     from MEDCoupling import *
+diff --git a/doc/user/images/extract_mesh_ids.py b/doc/user/images/extract_mesh_ids.py
+index 0285cae..f95a155 100644
+--- a/doc/user/images/extract_mesh_ids.py
++++ b/doc/user/images/extract_mesh_ids.py
+@@ -73,7 +73,7 @@ ipar.append(
+ # fill list AP_MODULES_LIST
+ ipar.append("AP_MODULES_LIST", "Mesh")
+ 
+-if sys.platform == "win32":
++if sys.platform in ("win32", "darwin"):
+     from MEDCouplingCompat import *
+ else:
+     from MEDCoupling import *
+diff --git a/doc/user/images/extrusion.py b/doc/user/images/extrusion.py
+index 05a961e..a5ea140 100644
+--- a/doc/user/images/extrusion.py
++++ b/doc/user/images/extrusion.py
+@@ -75,7 +75,7 @@ ipar.append("AP_MODULES_LIST", "Mesh")
+ 
+ import sys
+ 
+-if sys.platform == "win32":
++if sys.platform in ("win32", "darwin"):
+     from MEDCouplingCompat import *
+ else:
+     from MEDCoupling import *
+diff --git a/doc/user/images/intersect_2d1d.py b/doc/user/images/intersect_2d1d.py
+index 34f08bd..3e7398a 100644
+--- a/doc/user/images/intersect_2d1d.py
++++ b/doc/user/images/intersect_2d1d.py
+@@ -74,7 +74,7 @@ ipar.append(
+ # fill list AP_MODULES_LIST
+ ipar.append("AP_MODULES_LIST", "Mesh")
+ 
+-if sys.platform == "win32":
++if sys.platform in ("win32", "darwin"):
+     from MEDCouplingCompat import *
+ else:
+     from MEDCoupling import *
+diff --git a/doc/user/images/intersect_2d2d.py b/doc/user/images/intersect_2d2d.py
+index 2248b38..a341414 100644
+--- a/doc/user/images/intersect_2d2d.py
++++ b/doc/user/images/intersect_2d2d.py
+@@ -74,7 +74,7 @@ ipar.append(
+ # fill list AP_MODULES_LIST
+ ipar.append("AP_MODULES_LIST", "Mesh")
+ 
+-if sys.platform == "win32":
++if sys.platform in ("win32", "darwin"):
+     from MEDCouplingCompat import *
+ else:
+     from MEDCoupling import *
+diff --git a/doc/user/images/measure_field.py b/doc/user/images/measure_field.py
+index 380460a..22317d7 100644
+--- a/doc/user/images/measure_field.py
++++ b/doc/user/images/measure_field.py
+@@ -12,7 +12,7 @@ theStudy = salome.myStudy
+ 
+ import sys
+ 
+-if sys.platform == "win32":
++if sys.platform in ("win32", "darwin"):
+     from MEDCouplingCompat import *
+ else:
+     from MEDCoupling import *
+diff --git a/doc/user/images/orderConsecutiveCells1D.py b/doc/user/images/orderConsecutiveCells1D.py
+index 4dc5eb2..f54af14 100644
+--- a/doc/user/images/orderConsecutiveCells1D.py
++++ b/doc/user/images/orderConsecutiveCells1D.py
+@@ -74,7 +74,7 @@ ipar.append(
+ # fill list AP_MODULES_LIST
+ ipar.append("AP_MODULES_LIST", "Mesh")
+ 
+-if sys.platform == "win32":
++if sys.platform in ("win32", "darwin"):
+     from MEDCouplingCompat import *
+ else:
+     from MEDCoupling import *
+diff --git a/doc/user/images/orient_2d.py b/doc/user/images/orient_2d.py
+index 6eb1f25..06dbe8c 100644
+--- a/doc/user/images/orient_2d.py
++++ b/doc/user/images/orient_2d.py
+@@ -74,7 +74,7 @@ ipar.append(
+ # fill list AP_MODULES_LIST
+ ipar.append("AP_MODULES_LIST", "Mesh")
+ 
+-if sys.platform == "win32":
++if sys.platform in ("win32", "darwin"):
+     from MEDCouplingCompat import *
+ else:
+     from MEDCoupling import *
+diff --git a/doc/user/images/ortho_field.py b/doc/user/images/ortho_field.py
+index cdf5404..0414787 100644
+--- a/doc/user/images/ortho_field.py
++++ b/doc/user/images/ortho_field.py
+@@ -6,7 +6,7 @@
+ 
+ import sys
+ 
+-if sys.platform == "win32":
++if sys.platform in ("win32", "darwin"):
+     from MEDCouplingCompat import *
+ else:
+     from MEDCoupling import *
+diff --git a/doc/user/images/partition.py b/doc/user/images/partition.py
+index 3ab7c20..2a4159b 100644
+--- a/doc/user/images/partition.py
++++ b/doc/user/images/partition.py
+@@ -78,7 +78,7 @@ ipar.append(
+ # fill list AP_MODULES_LIST
+ ipar.append("AP_MODULES_LIST", "Mesh")
+ 
+-if sys.platform == "win32":
++if sys.platform in ("win32", "darwin"):
+     from MEDCouplingCompat import *
+ else:
+     from MEDCoupling import *
+diff --git a/doc/user/images/partition_with_layer.py b/doc/user/images/partition_with_layer.py
+index 43f361c..7076d97 100644
+--- a/doc/user/images/partition_with_layer.py
++++ b/doc/user/images/partition_with_layer.py
+@@ -78,7 +78,7 @@ ipar.append(
+ # fill list AP_MODULES_LIST
+ ipar.append("AP_MODULES_LIST", "Mesh")
+ 
+-if sys.platform == "win32":
++if sys.platform in ("win32", "darwin"):
+     from MEDCouplingCompat import *
+ else:
+     from MEDCoupling import *
+diff --git a/doc/user/images/projection_P0P1_dual.py b/doc/user/images/projection_P0P1_dual.py
+index d7002a7..8ebea44 100644
+--- a/doc/user/images/projection_P0P1_dual.py
++++ b/doc/user/images/projection_P0P1_dual.py
+@@ -75,7 +75,7 @@ ipar.append("AP_MODULES_LIST", "Mesh")
+ 
+ import sys
+ 
+-if sys.platform == "win32":
++if sys.platform in ("win32", "darwin"):
+     from MEDCouplingCompat import *
+ else:
+     from MEDCoupling import *
+diff --git a/doc/user/images/projection_P0P1_meshes.py b/doc/user/images/projection_P0P1_meshes.py
+index 134d83e..5bf9749 100644
+--- a/doc/user/images/projection_P0P1_meshes.py
++++ b/doc/user/images/projection_P0P1_meshes.py
+@@ -75,7 +75,7 @@ ipar.append("AP_MODULES_LIST", "Mesh")
+ 
+ import sys
+ 
+-if sys.platform == "win32":
++if sys.platform in ("win32", "darwin"):
+     from MEDCouplingCompat import *
+ else:
+     from MEDCoupling import *
+diff --git a/doc/user/images/projection_P1P0_dual.py b/doc/user/images/projection_P1P0_dual.py
+index d5053e3..7642b70 100644
+--- a/doc/user/images/projection_P1P0_dual.py
++++ b/doc/user/images/projection_P1P0_dual.py
+@@ -75,7 +75,7 @@ ipar.append("AP_MODULES_LIST", "Mesh")
+ 
+ import sys
+ 
+-if sys.platform == "win32":
++if sys.platform in ("win32", "darwin"):
+     from MEDCouplingCompat import *
+ else:
+     from MEDCoupling import *
+diff --git a/doc/user/images/renumber_nodes.py b/doc/user/images/renumber_nodes.py
+index 1254dce..eb18b74 100644
+--- a/doc/user/images/renumber_nodes.py
++++ b/doc/user/images/renumber_nodes.py
+@@ -78,7 +78,7 @@ ipar.append(
+ # fill list AP_MODULES_LIST
+ ipar.append("AP_MODULES_LIST", "Mesh")
+ 
+-if sys.platform == "win32":
++if sys.platform in ("win32", "darwin"):
+     from MEDCouplingCompat import *
+ else:
+     from MEDCoupling import *
+diff --git a/doc/user/images/simplexize.py b/doc/user/images/simplexize.py
+index 8efec92..88c1f38 100644
+--- a/doc/user/images/simplexize.py
++++ b/doc/user/images/simplexize.py
+@@ -75,7 +75,7 @@ ipar.append("AP_MODULES_LIST", "Mesh")
+ 
+ import sys
+ 
+-if sys.platform == "win32":
++if sys.platform in ("win32", "darwin"):
+     from MEDCouplingCompat import *
+ else:
+     from MEDCoupling import *
+diff --git a/doc/user/images/skin.py b/doc/user/images/skin.py
+index af65738..9db946e 100644
+--- a/doc/user/images/skin.py
++++ b/doc/user/images/skin.py
+@@ -76,7 +76,7 @@ ipar.append("AP_MODULES_LIST", "Mesh")
+ 
+ import sys
+ 
+-if sys.platform == "win32":
++if sys.platform in ("win32", "darwin"):
+     from MEDCouplingCompat import *
+ else:
+     from MEDCoupling import *
+diff --git a/doc/user/images/zones.py b/doc/user/images/zones.py
+index 951fb97..ff493ae 100644
+--- a/doc/user/images/zones.py
++++ b/doc/user/images/zones.py
+@@ -76,7 +76,7 @@ ipar.append("AP_MODULES_LIST", "Mesh")
+ 
+ import sys
+ 
+-if sys.platform == "win32":
++if sys.platform in ("win32", "darwin"):
+     from MEDCouplingCompat import *
+ else:
+     from MEDCoupling import *
+diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
+index 8dd0b9c..96d5b14 100644
+--- a/src/CMakeLists.txt
++++ b/src/CMakeLists.txt
+@@ -22,6 +22,16 @@ if(MED_INT_IS_LONG)
+   add_definitions(-DMED_INT_IS_LONG)
+ endif(MED_INT_IS_LONG)
+ 
++# Build-tree Python tests: medcoupling.py imports MEDLoaderFinalize and
++# ParaMEDMEMFinalize, which are only installed, never copied to the build tree.
++# Accumulated here so that every test directory inherits it.
++if(APPLE AND MEDCOUPLING_ENABLE_PYTHON)
++  salome_accumulate_environment(
++    PYTHONPATH NOCHECK ${CMAKE_CURRENT_BINARY_DIR}/PyWrapping
++    ${CMAKE_CURRENT_SOURCE_DIR}/MEDLoader/Swig
++    ${CMAKE_CURRENT_SOURCE_DIR}/ParaMEDMEM_Swig)
++endif()
++
+ # InterpKERNEL
+ add_subdirectory(INTERP_KERNEL)
+ if(MEDCOUPLING_BUILD_TESTS)
+diff --git a/src/INTERP_KERNEL/Bases/InterpKernelHashTable.hxx b/src/INTERP_KERNEL/Bases/InterpKernelHashTable.hxx
+index 8a09e2b..2220a5e 100644
+--- a/src/INTERP_KERNEL/Bases/InterpKernelHashTable.hxx
++++ b/src/INTERP_KERNEL/Bases/InterpKernelHashTable.hxx
+@@ -371,13 +371,22 @@ class hashtable
+     template <class _InputIterator>
+     void insert_unique(_InputIterator __f, _InputIterator __l)
+     {
++#if defined(__APPLE__)
++        // __iterator_category() is a libstdc++ internal, not available in libc++
++        insert_unique(__f, __l, typename std::iterator_traits<_InputIterator>::iterator_category());
++#else
+         insert_unique(__f, __l, __iterator_category(__f));
++#endif
+     }
+ 
+     template <class _InputIterator>
+     void insert_equal(_InputIterator __f, _InputIterator __l)
+     {
++#if defined(__APPLE__)
++        insert_equal(__f, __l, typename std::iterator_traits<_InputIterator>::iterator_category());
++#else
+         insert_equal(__f, __l, __iterator_category(__f));
++#endif
+     }
+ 
+     template <class _InputIterator>
+diff --git a/src/INTERP_KERNEL/MCIdType.hxx b/src/INTERP_KERNEL/MCIdType.hxx
+index 1fddbac..9709f50 100644
+--- a/src/INTERP_KERNEL/MCIdType.hxx
++++ b/src/INTERP_KERNEL/MCIdType.hxx
+@@ -36,7 +36,7 @@ typedef std::int64_t mcIdType;
+ 
+ #endif
+ 
+-#ifdef WIN32
++#if defined(WIN32) || defined (__APPLE__)
+ typedef long long mcPyPtrType;
+ #else
+ typedef long mcPyPtrType;
+diff --git a/src/INTERP_KERNELTest/BasicMainTest.hxx b/src/INTERP_KERNELTest/BasicMainTest.hxx
+index 8446f9e..f27247d 100644
+--- a/src/INTERP_KERNELTest/BasicMainTest.hxx
++++ b/src/INTERP_KERNELTest/BasicMainTest.hxx
+@@ -35,6 +35,9 @@
+ #if !defined WIN32 && !defined __APPLE__
+ #include <fpu_control.h>
+ #endif
++#if defined(__APPLE__)
++#include <fenv.h>
++#endif
+ 
+ // ============================================================================
+ /*!
+@@ -49,6 +52,17 @@ main(int argc, char *argv[])
+ #if !defined WIN32 && !defined __APPLE__
+     fpu_control_t cw = _FPU_DEFAULT & ~(_FPU_MASK_IM | _FPU_MASK_ZM | _FPU_MASK_OM);
+     _FPU_SETCW(cw);
++#endif
++#if defined(__APPLE__) && (defined(__x86_64__) || defined(__i386__))
++    // macOS has no fpu_control.h: same x87 control word as _FPU_SETCW above
++    // (invalid, divide-by-zero and overflow unmasked). Nothing to do on Apple
++    // Silicon, which does not trap floating point exceptions.
++    {
++        fenv_t env;
++        fegetenv(&env);
++        env.__control &= ~(FE_INVALID | FE_DIVBYZERO | FE_OVERFLOW);
++        fesetenv(&env);
++    }
+ #endif
+     // --- Create the event manager and test controller
+     CPPUNIT_NS::TestResult controller;
+diff --git a/src/MEDCoupling_Swig/CMakeLists.txt b/src/MEDCoupling_Swig/CMakeLists.txt
+index 042d800..1f5ee65 100644
+--- a/src/MEDCoupling_Swig/CMakeLists.txt
++++ b/src/MEDCoupling_Swig/CMakeLists.txt
+@@ -100,11 +100,16 @@ if(MEDCOUPLING_BUILD_DOC)
+        ${PROJECT_BINARY_DIR}/doc/MEDCoupling_doc.i swig_ready)
+ endif()
+ 
+-if(WIN32)
+-  # Under Windows MEDCoupling conflicts wiht medcoupling from PyWrapping
++IF(WIN32 OR APPLE)
++  # Under Windows and macOS (case-insensitive file systems) MEDCoupling
++  # conflicts with medcoupling from PyWrapping
+   set(MEDCouling_target_name MEDCouplingCompat)
+   set_property(SOURCE MEDCoupling.i PROPERTY SWIG_MODULE_NAME MEDCouplingCompat)
+-  set_property(SOURCE MEDCoupling.i PROPERTY COMPILE_DEFINITIONS WIN32)
++  if(WIN32)
++    set_property(SOURCE MEDCoupling.i PROPERTY COMPILE_DEFINITIONS WIN32)
++  else()
++    set_property(SOURCE MEDCoupling.i PROPERTY COMPILE_DEFINITIONS APPLE)
++  endif()
+   set(SWIG_MODULE_MEDCouplingCompat_EXTRA_FLAGS
+       "${NUMPY_DEFINITIONS};${SCIPY_DEFINITIONS}")
+   if(MEDCOUPLING_USE_64BIT_IDS)
+@@ -135,6 +140,8 @@ swig_check_generation(${MEDCouling_target_name})
+ set_source_files_properties(MEDCouplingRemapper.i PROPERTIES CPLUSPLUS ON)
+ if(WIN32)
+   set_property(SOURCE MEDCouplingRemapper.i PROPERTY COMPILE_DEFINITIONS WIN32)
++elseif(APPLE)
++  set_property(SOURCE MEDCouplingRemapper.i PROPERTY COMPILE_DEFINITIONS APPLE)
+ endif()
+ if("${PYTHON_VERSION_MAJOR}" STREQUAL "3")
+   set_source_files_properties(MEDCouplingRemapper.i PROPERTIES SWIG_FLAGS
+@@ -184,7 +191,7 @@ install(TARGETS ${SWIG_MODULE_${MEDCouling_target_name}_REAL_NAME}
+         DESTINATION ${MEDCOUPLING_INSTALL_PYTHON})
+ 
+ set(PYFILES_TO_INSTALL ${CMAKE_CURRENT_BINARY_DIR}/MEDCouplingRemapper.py)
+-if(WIN32)
++IF(WIN32 OR APPLE)
+   set(PYFILES_TO_INSTALL ${PYFILES_TO_INSTALL}
+                          ${CMAKE_CURRENT_BINARY_DIR}/MEDCouplingCompat.py)
+ else()
+diff --git a/src/MEDCoupling_Swig/DataArrayInt.i b/src/MEDCoupling_Swig/DataArrayInt.i
+index 7622be2..3ed4fa9 100644
+--- a/src/MEDCoupling_Swig/DataArrayInt.i
++++ b/src/MEDCoupling_Swig/DataArrayInt.i
+@@ -2652,7 +2652,7 @@ void transformWithIndArr(PyObject *li)
+ namespace MEDCoupling
+ {
+   typedef int      Int32;
+-#ifdef WIN32
++#if defined(WIN32) || defined(APPLE)
+   typedef long long Int64;
+ #else
+   typedef long int  Int64;
+diff --git a/src/MEDCoupling_Swig/MEDCoupling.i b/src/MEDCoupling_Swig/MEDCoupling.i
+index db474d7..4488bd8 100644
+--- a/src/MEDCoupling_Swig/MEDCoupling.i
++++ b/src/MEDCoupling_Swig/MEDCoupling.i
+@@ -17,7 +17,7 @@
+ // See http://www.salome-platform.org/ or email : webmaster.salome@opencascade.com
+ //
+ 
+-#ifdef WIN32
++#if defined(WIN32) || defined(APPLE)
+ %module MEDCouplingCompat
+ #else
+ %module MEDCoupling
+diff --git a/src/MEDCoupling_Swig/MEDCouplingBasicsTest4.py b/src/MEDCoupling_Swig/MEDCouplingBasicsTest4.py
+index 996afcf..9ccea77 100644
+--- a/src/MEDCoupling_Swig/MEDCouplingBasicsTest4.py
++++ b/src/MEDCoupling_Swig/MEDCouplingBasicsTest4.py
+@@ -35,7 +35,18 @@ def checkFreeMemory(size):
+     """
+     ret = True
+     dic = {}
+-    if platform not in ["win32"]:
++    if platform == "darwin":
++        # macOS: no /proc, free memory from vm_stat (free + inactive + speculative pages)
++        import re, subprocess
++        try:
++            out = subprocess.run(["vm_stat"], stdout=subprocess.PIPE, universal_newlines=True).stdout
++            pagesize = int(re.search(r"page size of (\d+) bytes", out).group(1))
++            pages = dict((m.group(1), int(m.group(2))) for m in re.finditer(r"^Pages ([^:]+):\s+(\d+)\.", out, re.M))
++            free = pages.get("free", 0) + pages.get("inactive", 0) + pages.get("speculative", 0)
++            ret = free * pagesize // 1024 > size
++        except Exception:
++            pass
++    if platform not in ["win32", "darwin"]:
+         with open("/proc/meminfo", "r") as mem:
+             tmp = 0
+             for i in mem:
+diff --git a/src/MEDCoupling_Swig/MEDCouplingBasicsTest5.py b/src/MEDCoupling_Swig/MEDCouplingBasicsTest5.py
+index 126a214..208546b 100644
+--- a/src/MEDCoupling_Swig/MEDCouplingBasicsTest5.py
++++ b/src/MEDCoupling_Swig/MEDCouplingBasicsTest5.py
+@@ -1258,15 +1258,29 @@ class MEDCouplingBasicsTest5(unittest.TestCase):
+         m = MEDCoupling1SGTUMesh("m", NORM_QUAD4)
+         mem_m = m.getHeapMemorySize()
+         m.allocateCells(5)
+-        self.assertIn(
+-            m.getHeapMemorySize() - mem_m,
+-            list(
+-                range(
+-                    5 * 4 * MEDCouplingSizeOfIDs() // 8,
+-                    5 * 4 * MEDCouplingSizeOfIDs() // 8 + 32,
+-                )
+-            ),
+-        )
++        if sys.platform == "darwin":
++            # libc++: an empty std::string has a capacity of 22 (15 with libstdc++),
++            # counted for the name and the component info of the new array
++            # (160 + 22 + 1 + 22 = 205 instead of 191)
++            self.assertIn(
++                m.getHeapMemorySize() - mem_m,
++                list(
++                    range(
++                        5 * 4 * MEDCouplingSizeOfIDs() // 8,
++                        5 * 4 * MEDCouplingSizeOfIDs() // 8 + 48,
++                    )
++                ),
++            )
++        else:
++            self.assertIn(
++                m.getHeapMemorySize() - mem_m,
++                list(
++                    range(
++                        5 * 4 * MEDCouplingSizeOfIDs() // 8,
++                        5 * 4 * MEDCouplingSizeOfIDs() // 8 + 32,
++                    )
++                ),
++            )
+         self.assertEqual(m.getNodalConnectivity().getNbOfElemAllocated(), 20)
+         m.setCoords(um.getCoords())
+         m.insertNextCell([1, 0, 6, 7])
+@@ -5935,7 +5949,11 @@ class MEDCouplingBasicsTest5(unittest.TestCase):
+                 1e-12,
+             )
+         )
+-        self.assertAlmostEqual(1.0, d.getMeasureField(False).accumulate()[0], 1e-13)
++        if sys.platform == "darwin":
++            # 1e-13 is passed as "places": TypeError as soon as the sum is not exactly 1.0
++            self.assertAlmostEqual(1.0, d.getMeasureField(False).accumulate()[0], delta=1e-13)
++        else:
++            self.assertAlmostEqual(1.0, d.getMeasureField(False).accumulate()[0], 1e-13)
+         pass
+ 
+     def testDualMesh2D1(self):
+diff --git a/src/MEDCoupling_Swig/MEDCouplingCommon.i b/src/MEDCoupling_Swig/MEDCouplingCommon.i
+index b2be6c1..720d2da 100644
+--- a/src/MEDCoupling_Swig/MEDCouplingCommon.i
++++ b/src/MEDCoupling_Swig/MEDCouplingCommon.i
+@@ -77,7 +77,7 @@ typedef DataArrayInt32 DataArrayIdType;
+ #else
+ //typedef std::int64_t mcIdType;
+ typedef DataArrayInt64 DataArrayIdType;
+-#ifdef WIN32
++#if defined(WIN32) || defined(APPLE)
+ %template(ivec) std::vector<long long>;
+ typedef long long mcIdType;
+ #else
+@@ -86,7 +86,7 @@ typedef long int mcIdType;
+ #endif
+ %template(i32vec) std::vector<int>;
+ #endif
+-#ifdef WIN32
++#if defined(WIN32) || defined(APPLE)
+ typedef long long mcPyPtrType;
+ #else
+ typedef long mcPyPtrType;
+@@ -677,6 +677,13 @@ namespace MEDCoupling
+   class MEDCouplingUMesh;
+   class MEDCouplingCMesh;
+   class MEDCouplingFieldDouble;
++#if defined(APPLE)
++  // MEDCouplingUMesh::convertToQuadraticBasedOnSeg3 uses MEDCoupling1SGTUMesh
++  // before its declaration: without this, SWIG wraps it as an unknown global
++  // type and rejects every MEDCoupling1SGTUMesh ("argument 2 of type
++  // 'MEDCoupling1SGTUMesh *'"). Not specific to macOS.
++  class MEDCoupling1SGTUMesh;
++#endif
+ 
+   %extend RefCountObject
+   {
+diff --git a/src/MEDCoupling_Swig/UsersGuideExamplesTest_numpy.py b/src/MEDCoupling_Swig/UsersGuideExamplesTest_numpy.py
+index 7dcceb2..272bcf8 100644
+--- a/src/MEDCoupling_Swig/UsersGuideExamplesTest_numpy.py
++++ b/src/MEDCoupling_Swig/UsersGuideExamplesTest_numpy.py
+@@ -24,7 +24,7 @@ from math import pi, sqrt
+ 
+ import numpy
+ 
+-if sys.platform == "win32":
++if sys.platform in ("win32", "darwin"):
+     import MEDCouplingCompat as MEDCoupling
+ else:
+     import MEDCoupling
+diff --git a/src/MEDLoader/Swig/CMakeLists.txt b/src/MEDLoader/Swig/CMakeLists.txt
+index 1718da4..9575dee 100644
+--- a/src/MEDLoader/Swig/CMakeLists.txt
++++ b/src/MEDLoader/Swig/CMakeLists.txt
+@@ -74,6 +74,8 @@ endif()
+ 
+ if(WIN32)
+   set_property(SOURCE MEDLoader.i PROPERTY COMPILE_DEFINITIONS WIN32)
++elseif(APPLE)
++  set_property(SOURCE MEDLoader.i PROPERTY COMPILE_DEFINITIONS APPLE)
+ endif()
+ 
+ if(${CMAKE_VERSION} VERSION_LESS "3.8.0")
+diff --git a/src/MEDLoader/Swig/MEDLoaderTest3.py b/src/MEDLoader/Swig/MEDLoaderTest3.py
+index 5ab087a..7c447b0 100644
+--- a/src/MEDLoader/Swig/MEDLoaderTest3.py
++++ b/src/MEDLoader/Swig/MEDLoaderTest3.py
+@@ -8167,6 +8167,11 @@ class MEDLoaderTest3(unittest.TestCase):
+         aa = a.getHeapMemorySize()
+         a.alloc(0, 1)
+         strMulFac = a.getHeapMemorySize() - aa
++        if sys.platform == "darwin":
++            # libc++: every empty std::string counts 22 bytes instead of 15, and
++            # the meshes and fields below hold about twice as many strings as the
++            # margins assume (mesh: 10 strings -> 5720 for a 5396..5687 range)
++            strMulFac *= 2
+         del a
+         del aa
+         #
+diff --git a/src/MEDPartitioner_Swig/MEDPartitionerTest.py b/src/MEDPartitioner_Swig/MEDPartitionerTest.py
+index a737546..40b1ef8 100644
+--- a/src/MEDPartitioner_Swig/MEDPartitionerTest.py
++++ b/src/MEDPartitioner_Swig/MEDPartitionerTest.py
+@@ -77,6 +77,32 @@ class MEDPartitionerTest(unittest.TestCase):
+         self.assertEqual(3, meshes.getMeshAtPos(2).getJoints().getNumberOfJoints())
+         self.assertEqual(3, meshes.getMeshAtPos(3).getJoints().getNumberOfJoints())
+         joints = meshes.getMeshAtPos(0).getJoints()
++        import sys
++
++        if sys.platform == "darwin":
++            # macOS: METIS (GKlib built without GKRAND) draws its random numbers
++            # with the libc rand(), whose sequence differs from glibc: the 4
++            # quadrants of the grid get other domain numbers than on Linux. Check
++            # the topology of the partition instead of its numbering: 2 edge
++            # neighbours (2 correspondences: nodes and the 2 facing cells) and
++            # 1 corner neighbour (1 correspondence: the shared node).
++            nbCorr = {}
++            for i in range(joints.getNumberOfJoints()):
++                joint = joints.getJointAtPos(i)
++                step = joint.getStepAtPos(0)
++                nbCorr[joint.getDomainNumber()] = step.getNumberOfCorrespondences()
++                if step.getNumberOfCorrespondences() == 2:
++                    found = 0
++                    for ii in range(step.getNumberOfCorrespondences()):
++                        correspond = step.getCorrespondenceAtPos(ii)
++                        if correspond.getLocalGeometryType() == NORM_QUAD4:
++                            found += 1
++                            self.assertEqual(NORM_QUAD4, correspond.getRemoteGeometryType())
++                            self.assertEqual(4, correspond.getCorrespondence().getNbOfElems())
++                    self.assertEqual(1, found)
++            self.assertEqual([1, 2, 3], sorted(nbCorr))
++            self.assertEqual([1, 2, 2], sorted(nbCorr.values()))
++            return
+         self.assertEqual(1, joints.getJointAtPos(0).getDomainNumber(), 1)
+         # VSR (10/05/2016): changed to work with metis 5.1... to be confirmed!
+         # self.assertEqual( 2, joints.getJointAtPos(1).getDomainNumber(), 2)
+diff --git a/src/ParaMEDMEMTest/MPIMainTest.hxx b/src/ParaMEDMEMTest/MPIMainTest.hxx
+index 243d1d4..0eb12be 100644
+--- a/src/ParaMEDMEMTest/MPIMainTest.hxx
++++ b/src/ParaMEDMEMTest/MPIMainTest.hxx
+@@ -33,9 +33,12 @@
+ 
+ #include <iostream>
+ #include <fstream>
+-#ifndef WIN32
++#if !defined(WIN32) && !defined(__APPLE__)
+ #include <fpu_control.h>
+ #endif
++#if defined(__APPLE__)
++#include <fenv.h>
++#endif
+ 
+ // ============================================================================
+ /*!
+@@ -47,9 +50,20 @@
+ int
+ main(int argc, char *argv[])
+ {
+-#ifndef WIN32
++#if !defined(WIN32) && !defined(__APPLE__)
+     fpu_control_t cw = _FPU_DEFAULT & ~(_FPU_MASK_IM | _FPU_MASK_ZM | _FPU_MASK_OM);
+     _FPU_SETCW(cw);
++#endif
++#if defined(__APPLE__) && (defined(__x86_64__) || defined(__i386__))
++    // macOS has no fpu_control.h: same x87 control word as _FPU_SETCW above
++    // (invalid, divide-by-zero and overflow unmasked). Nothing to do on Apple
++    // Silicon, which does not trap floating point exceptions.
++    {
++        fenv_t env;
++        fegetenv(&env);
++        env.__control &= ~(FE_INVALID | FE_DIVBYZERO | FE_OVERFLOW);
++        fesetenv(&env);
++    }
+ #endif
+     MPI_Init(&argc, &argv);
+     int rank;
+diff --git a/src/ParaMEDMEM_Swig/CMakeLists.txt b/src/ParaMEDMEM_Swig/CMakeLists.txt
+index aa6c2f4..3b16e57 100644
+--- a/src/ParaMEDMEM_Swig/CMakeLists.txt
++++ b/src/ParaMEDMEM_Swig/CMakeLists.txt
+@@ -60,6 +60,10 @@ set(SWIG_MODULE_ParaMEDMEM_EXTRA_DEPS
+     ${medcoupling_HEADERS_HXX} ${medcoupling_HEADERS_TXX}
+     ${interpkernel_HEADERS_HXX} ${interpkernel_HEADERS_TXX})
+ 
++IF(APPLE)
++  SET_PROPERTY(SOURCE ParaMEDMEM.i PROPERTY COMPILE_DEFINITIONS APPLE)
++ENDIF()
++
+ if(${CMAKE_VERSION} VERSION_LESS "3.8.0")
+   swig_add_module(ParaMEDMEM python ParaMEDMEM.i)
+ else()
+diff --git a/src/PyWrapping/CMakeLists.txt b/src/PyWrapping/CMakeLists.txt
+index d75e23f..e4cdd87 100644
+--- a/src/PyWrapping/CMakeLists.txt
++++ b/src/PyWrapping/CMakeLists.txt
+@@ -30,6 +30,8 @@ add_definitions(
+ set_source_files_properties(medcoupling.i PROPERTIES CPLUSPLUS ON)
+ if(WIN32)
+   set_property(SOURCE medcoupling.i PROPERTY COMPILE_DEFINITIONS WIN32)
++elseif(APPLE)
++  set_property(SOURCE medcoupling.i PROPERTY COMPILE_DEFINITIONS APPLE)
+ endif()
+ if("${PYTHON_VERSION_MAJOR}" STREQUAL "3")
+   set_source_files_properties(medcoupling.i PROPERTIES SWIG_FLAGS "-py3")
+diff --git a/src/RENUMBER_Swig/CMakeLists.txt b/src/RENUMBER_Swig/CMakeLists.txt
+index 798e435..034e2c0 100644
+--- a/src/RENUMBER_Swig/CMakeLists.txt
++++ b/src/RENUMBER_Swig/CMakeLists.txt
+@@ -59,6 +59,8 @@ include_directories(
+ 
+ if(WIN32)
+   set_property(SOURCE MEDRenumber.i PROPERTY COMPILE_DEFINITIONS WIN32)
++elseif(APPLE)
++  set_property(SOURCE MEDRenumber.i PROPERTY COMPILE_DEFINITIONS APPLE)
+ endif()
+ if(${CMAKE_VERSION} VERSION_LESS "3.8.0")
+   swig_add_module(MEDRenumber python MEDRenumber.i)
+diff --git a/src/RENUMBER_Swig/UsersGuideExamplesTest.py b/src/RENUMBER_Swig/UsersGuideExamplesTest.py
+index 3374086..f98a221 100644
+--- a/src/RENUMBER_Swig/UsersGuideExamplesTest.py
++++ b/src/RENUMBER_Swig/UsersGuideExamplesTest.py
+@@ -24,7 +24,7 @@ from medcoupling import *
+ 
+ from math import pi, sqrt
+ 
+-if sys.platform == "win32":
++if sys.platform in ("win32", "darwin"):
+     import MEDCouplingCompat as MEDCoupling
+ else:
+     import MEDCoupling
+diff --git a/src/ShapeRecogn/Swig/CMakeLists.txt b/src/ShapeRecogn/Swig/CMakeLists.txt
+index c15d1a6..7be250c 100644
+--- a/src/ShapeRecogn/Swig/CMakeLists.txt
++++ b/src/ShapeRecogn/Swig/CMakeLists.txt
+@@ -58,6 +58,8 @@ set(SWIG_MODULE_ShapeRecogn_EXTRA_DEPS
+ 
+ if(WIN32)
+   set_property(SOURCE ShapeRecogn.i PROPERTY COMPILE_DEFINITIONS WIN32)
++elseif(APPLE)
++  set_property(SOURCE ShapeRecogn.i PROPERTY COMPILE_DEFINITIONS APPLE)
+ endif()
+ 
+ if(${CMAKE_VERSION} VERSION_LESS "3.8.0")
+@@ -69,8 +71,14 @@ else()
+     SOURCES ShapeRecogn.i)
+ endif()
+ 
++if(APPLE)
++  # macOS: no libpython, symbols resolved at import (-undefined dynamic_lookup)
++  swig_link_libraries(ShapeRecogn ${PLATFORM_LIBS}
++                      shaperecogn medloader medcouplingcpp)
++else()
+ swig_link_libraries(ShapeRecogn ${PYTHON_LIBRARIES} ${PLATFORM_LIBS}
+                     shaperecogn medloader medcouplingcpp)
++endif()
+ swig_check_generation(ShapeRecogn)
+ if(WIN32 AND NOT MINGW)
+   set_target_properties(_ShapeRecogn PROPERTIES DEBUG_OUTPUT_NAME
