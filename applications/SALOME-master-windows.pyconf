@@ -205,7 +205,7 @@ APPLICATION :
         'RESTRICTED'
         'LIBBATCH' : 'V2_6_1'
         'KERNEL'
-        'MEDCOUPLING' : 'V9_16_BR'
+        'MEDCOUPLING'
         'GUI'
         'CommonGeomLib'
         'GEOM'
