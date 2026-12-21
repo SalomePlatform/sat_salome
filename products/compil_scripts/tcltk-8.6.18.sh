@@ -4,7 +4,7 @@ echo "##########################################################################
 echo "tcltk" $VERSION
 echo "##########################################################################"
 
-rm -rf $BUILD_DIR/tcl ; rm -rf $BUILD_DIR/tcl
+rm -rf $BUILD_DIR/tcl ; rm -rf $BUILD_DIR/tk
 mkdir $BUILD_DIR/tcl ; mkdir $BUILD_DIR/tk
 cd $BUILD_DIR
 

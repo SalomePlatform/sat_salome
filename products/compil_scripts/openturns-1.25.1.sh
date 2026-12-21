@@ -169,6 +169,10 @@ case $LINUX_DISTRIBUTION in
         ;;
 esac
 
+if [ "$DIST_NAME" = "macOS" ]; then
+    CMAKE_OPTIONS+=" $SAT_CMAKE_OPTIONS"
+fi
+
 echo
 echo "*** cmake" $CMAKE_OPTIONS
 
@@ -193,10 +197,6 @@ if [ $? -ne 0 ]
 then
     echo "ERROR on cmake"
     exit 1
-fi
-
-if [ "$DIST_NAME" = "macOS" ]; then
-    CMAKE_OPTIONS+=" $SAT_CMAKE_OPTIONS"
 fi
 
 echo
@@ -469,7 +469,7 @@ fi
 
 cd ${PRODUCT_INSTALL}/lib
 # On some nodes, the link to OT is not done properly.
-if [[ ! -f libOT.${libExtension}.0 ]]; then
+if [ "$DIST_NAME" != "macOS" ] && [[ ! -f libOT.${libExtension}.0 ]]; then
     echo "INFO: Fixing libOT.${libExtension}"
     ln -sf libOT.${libExtension}.0.26.0 libOT.${libExtension}.0.26
     ln -sf libOT.${libExtension}.0.26 libOT.${libExtension}.0

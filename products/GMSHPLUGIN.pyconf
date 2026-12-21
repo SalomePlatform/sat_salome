@@ -39,7 +39,7 @@ default :
 
 default_macOS :
 {
-    cmake_options :   '-DSWIG_EXECUTABLE=${SWIG_ROOT_DIR}/bin/swig -DFREETYPE_LIBRARY=${FREETYPE_ROOT_DIR}/lib/libfreetype.dylib -DFREETYPE_INCLUDE_DIRS=${FREETYPE_ROOT_DIR}/include -DGMSH_INCLUDE_DIRS="${GMSH_ROOT_DIR}/include;${GMSH_ROOT_DIR}/include/gmsh" -DFREETYPE_LIBRARIES="${GMSH_ROOT_DIR}/lib/libgmsh.dylib" $-DCMAKE_OSX_ARCHITECTURES="arm64" -DCMAKE_C_FLAGS=" -w -Wno-narrowing -Wno-sign-conversion" -DCMAKE_CXX_FLAGS="-w -Wno-narrowing -Wno-sign-conversion"'
+    cmake_options :   '-DSWIG_EXECUTABLE=${SWIG_ROOT_DIR}/bin/swig -DFREETYPE_LIBRARY=${FREETYPE_ROOT_DIR}/lib/libfreetype.dylib -DFREETYPE_INCLUDE_DIRS=${FREETYPE_ROOT_DIR}/include -DGMSH_INCLUDE_DIRS="${GMSH_ROOT_DIR}/include;${GMSH_ROOT_DIR}/include/gmsh" -DGMSH_LIBRARIES="${GMSH_ROOT_DIR}/lib/libgmsh.dylib" -DCMAKE_OSX_ARCHITECTURES="arm64" -DCMAKE_C_FLAGS=" -w -Wno-narrowing -Wno-sign-conversion" -DCMAKE_CXX_FLAGS="-w -Wno-narrowing -Wno-sign-conversion"'
 }
 
 default_win:

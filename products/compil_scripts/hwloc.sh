@@ -35,7 +35,7 @@ if [ "$DIST_NAME" = "macOS" ]; then
     eval "opts=($SAT_CONFIGURE_OPTIONS)"
 fi
 
-if [ -n ${SAT_DEBUG} ]; then
+if [ -n "$SAT_DEBUG" ]; then
     CONFIG_OPTIONS+=" --enable-debug"
 fi
 

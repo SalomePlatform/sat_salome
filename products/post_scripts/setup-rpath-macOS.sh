@@ -119,7 +119,8 @@ autotools_post_install() {
                 echo "autotools_post_install: warning: ${dep} (needed by ${f#${prefix}/}) not found under ${search_root}/*/lib" >&2
                 continue
             fi
-            rp=$(_loader_rpath "$f" "$(dirname "${dir}")") || return 1
+            # suffix removed, not dirname: name may be a path (QtCore.framework/Versions/5/QtCore)
+            rp=$(_loader_rpath "$f" "${dir%/${name}}") || return 1
             _add_rpath "$f" "$rp" || return 1
         done < <(otool -L "$f" | awk 'NR > 1 && $1 ~ /^@rpath\// { print $1 }')
     done

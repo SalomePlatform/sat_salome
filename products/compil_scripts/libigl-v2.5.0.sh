@@ -22,24 +22,29 @@ if [ -n "$BOOST_ROOT_DIR" ] && [ "${SAT_boost_IS_NATIVE}" != "1" ]; then
     CMAKE_OPTIONS+=" -DBoost_INCLUDE_DIR:PATH=${BOOST_ROOT_DIR}/include"
 fi
 
+libExtension=so
+if [ "$DIST_NAME" = "macOS" ]; then
+    libExtension=dylib
+fi
+
 if [ -n "$FREETYPE_ROOT_DIR" ] && [ "${SAT_freetype_IS_NATIVE}" != "1" ]; then
     CMAKE_OPTIONS+=" -DFREETYPE_ROOT_DIR:PATH=${FREETYPE_ROOT_DIR}"
     CMAKE_OPTIONS+=" -DFREETYPE_INCLUDE_DIRS:STRING=${FREETYPE_ROOT_DIR}/include/freetype2"
-    CMAKE_OPTIONS+=" -DFREETYPE_LIBRARY:STRING=${FREETYPE_ROOT_DIR}/lib/libfreetype.so"
-    CMAKE_OPTIONS+=" -Dpkgcfg_lib_PKG_FONTCONFIG_free:STRING=${FREETYPE_ROOT_DIR}/lib/libfreetype.so"
+    CMAKE_OPTIONS+=" -DFREETYPE_LIBRARY:STRING=${FREETYPE_ROOT_DIR}/lib/libfreetype.${libExtension}"
+    CMAKE_OPTIONS+=" -Dpkgcfg_lib_PKG_FONTCONFIG_free:STRING=${FREETYPE_ROOT_DIR}/lib/libfreetype.${libExtension}"
 fi
 
 if [ -n "$LAPACK_ROOT_DIR" ] && [ "$SAT_lapack_IS_NATIVE" != "1" ]; then
     CMAKE_OPTIONS+=" -DLAPACK_DIR=${LAPACK_DIR}"
     CMAKE_OPTIONS+=" -DCBLAS_DIR=${CBLAS_DIR}"
-    CMAKE_OPTIONS+=" -DCBLAS_LIBRARIES=$LAPACK_ROOT_DIR/lib/libcblas.so"
-    CMAKE_OPTIONS+=" -DBLAS_LIBRARIES=$LAPACK_ROOT_DIR/lib/libblas.so"
+    CMAKE_OPTIONS+=" -DCBLAS_LIBRARIES=$LAPACK_ROOT_DIR/lib/libcblas.${libExtension}"
+    CMAKE_OPTIONS+=" -DBLAS_LIBRARIES=$LAPACK_ROOT_DIR/lib/libblas.${libExtension}"
 fi
 
 if [ -n "$OPENBLAS_ROOT_DIR" ] && [ "$SAT_openblas_IS_NATIVE" != "1" ]; then
     CMAKE_OPTIONS+=" -DOpenBLAS_DIR=${OpenBLAS_DIR}"
-    CMAKE_OPTIONS+=" -DCBLAS_LIBRARIES=$OPENBLAS_ROOT_DIR/lib/libopenblas.so"
-    CMAKE_OPTIONS+=" -DBLAS_LIBRARIES=$OPENBLAS_ROOT_DIR/lib/libopenblas.so"
+    CMAKE_OPTIONS+=" -DCBLAS_LIBRARIES=$OPENBLAS_ROOT_DIR/lib/libopenblas.${libExtension}"
+    CMAKE_OPTIONS+=" -DBLAS_LIBRARIES=$OPENBLAS_ROOT_DIR/lib/libopenblas.${libExtension}"
 fi
 
 if [ "$DIST_NAME" = "macOS" ]; then

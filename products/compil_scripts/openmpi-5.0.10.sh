@@ -27,8 +27,6 @@ if [ -f autogen.pl ] && [ ! -f configure ]; then
     fi
 fi
 
-echo $PMIX_ROOR_DIR
-
 opts=()
 if [ "$DIST_NAME" = "macOS" ]; then
     eval "opts=($SAT_CONFIGURE_OPTIONS)"
@@ -36,10 +34,11 @@ fi
 
 CONFIG_OPTIONS=
 CONFIG_OPTIONS+=" --prefix=$PRODUCT_INSTALL"
-CONFIG_OPTIONS+=" --with-pmix=$PMIX_ROOR_DIR"
+CONFIG_OPTIONS+=" --with-pmix=$PMIX_ROOT_DIR"
 CONFIG_OPTIONS+=" --with-libevent=$LIBEVENT_ROOT_DIR"
+CONFIG_OPTIONS+=" --with-hwloc=$HWLOC_ROOT_DIR"
 
-if [ -n ${SAT_DEBUG} ]; then
+if [ -n "$SAT_DEBUG" ]; then
     CONFIG_OPTIONS+=" --enable-debug"
 fi
 

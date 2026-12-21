@@ -31,6 +31,7 @@ opts=()
 
 if [ "$DIST_NAME" == "macOS" ]; then
     eval "opts=($SAT_CONFIGURE_OPTIONS)"
+    opts+=("ac_cv_func_pipe2=no") # pipe2 of the SDK: mpirun crashes
     export PKG_CONFIG_PATH="$OPENSSL_ROOT_DIR/lib/pkgconfig"
     export PKG_CONFIG_LIBDIR="$OPENSSL_ROOT_DIR/lib/pkgconfig:$SYSROOT/usr/lib/pkgconfig"
     export PKG_CONFIG_SYSROOT_DIR=$SYSROOT
@@ -41,8 +42,8 @@ fi
 CONFIG_OPTIONS=
 CONFIG_OPTIONS+=" --prefix=$PRODUCT_INSTALL"
 
-if [ -n ${SAT_DEBUG} ]; then
-    CONFIG_OPTIONS+=" --enable-debug ac_cv_func_pipe2=no"
+if [ -n "$SAT_DEBUG" ]; then
+    CONFIG_OPTIONS+=" --enable-debug"
 fi
 echo
 echo "*** configure"

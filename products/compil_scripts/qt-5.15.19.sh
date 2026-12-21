@@ -57,16 +57,10 @@ CONFIGURE_OPTIONS+=" -no-harfbuzz"
 CONFIGURE_OPTIONS+=" -no-feature-geoservices_mapboxgl"
 
 if [ -n "$OPENSSL_ROOT_DIR" ]; then 
-    CONFIGURE_OPTIONS+=" -ssl  -openssl -I $OPENSSL_PREFIX/include"
+    CONFIGURE_OPTIONS+=" -ssl  -openssl -I $OPENSSL_ROOT_DIR/include"
     CONFIGURE_OPTIONS+=" -openssl-linked OPENSSL_PREFIX=$OPENSSL_ROOT_DIR"
 else
     CONFIGURE_OPTIONS+=" -no-openssl"
-fi
-
-echo "*** SED"
-if [ "$DIST_NAME" = "macOS" ]; then
-    sed -i "" -e "s#Assistant.app/Contents/MacOS/Assistant#Assistant" $SOURCE_DIR/qttools/src/designer/src/designer/assistantclient.cpp 
-    sed -i "" -e "s#Assistant.app/Contents/MacOS/Assistant#Assistant" $SOURCE_DIR/qttools/src/linguist/linguist/mainwindow.cpp 
 fi
 
 echo

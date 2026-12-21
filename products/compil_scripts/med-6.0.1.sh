@@ -162,7 +162,7 @@ echo "*** make check"
 make check
 if [ $? -ne 0 ]; then
     echo "ERROR on make check"
-#    exit 4
+    exit 4
 fi
 
 echo

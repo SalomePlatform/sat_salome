@@ -14,7 +14,7 @@ def set_env(env, prereq_dir, version):
         env.prepend('INCLUDE', os.path.join(prereq_dir, 'include'))
         env.prepend('PATH', os.path.join(prereq_dir, 'bin'))
 
-    if platform.system() == "Darwin" :
+    elif platform.system() == "Darwin" :
         env.prepend('PATH', os.path.join(prereq_dir, 'include', 'llvm'))
         env.prepend('PATH', os.path.join(prereq_dir, 'bin'))
         env.prepend('PATH', os.path.join(prereq_dir, 'lib'))

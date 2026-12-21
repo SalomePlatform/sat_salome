@@ -87,12 +87,14 @@ echo ./configure --prefix=${PRODUCT_INSTALL} \
      --with-occ=${CASROOT} \
      --disable-openmp \
      ${TCL_TK_OPTIONS} \
-     CXXFLAGS="-I${CASROOT}/include/opencascade ${OLEVEL} ${BFLAG} ${CONFIGURE_FLAGS}" "${opts[@]}"
+     "${opts[@]}" \
+     CXXFLAGS="-I${CASROOT}/include/opencascade ${OLEVEL} ${BFLAG} ${CONFIGURE_FLAGS}"
 
 ./configure --prefix=${PRODUCT_INSTALL} \
             --with-occ=${CASROOT} \
             --disable-openmp \
             ${TCL_TK_OPTIONS} \
+            "${opts[@]}" \
             CXXFLAGS="-I${CASROOT}/include/opencascade ${OLEVEL} ${BFLAG} ${CONFIGURE_FLAGS}"
 
 if [ $? -ne 0 ]; then

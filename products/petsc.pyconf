@@ -121,7 +121,7 @@ version_3_20_5_DB10 :
 version_3_20_5_MPI :
 {
     compil_script :  "petsc-3.20.5.sh"
-    depend : ["hdf5", "Python", "numpy", "fftw", "llvm", "metis", "medfile", "mpi4py", "scotch" ]
+    depend : ["hdf5", "Python", "numpy", "fftw", "llvm", "ParMetis", "medfile", "mpi4py", "scotch" ]
     opt_depend : ["lapack"]
     patches: ['petsc-3.20.5-mpi4py.patch', 'petsc-3.20.5-limit-cython-version.patch']
 }
@@ -129,7 +129,7 @@ version_3_20_5_MPI :
 version_3_19_4 :
 {
     compil_script :  "petsc-3.19.4.sh"
-    depend : ["hdf5", "Python", "numpy", "fftw", "llvm", "medfile", "scotch" ]
+    depend : ["hdf5", "Python", "numpy", "fftw", "llvm", "metis", "medfile" ]
     opt_depend : ["lapack"]
     patches: ['petsc-3.19.4-mpi4py.patch','petsc-3.19.4-libpath.patch']
 }

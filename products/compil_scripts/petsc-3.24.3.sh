@@ -142,7 +142,6 @@ if [ "$DIST_NAME" = "macOS" ]; then
                 ;;
         esac
     done
-    eval "$opts"
 fi
 
 echo "*** configure --prefix=${PRODUCT_INSTALL} ${CONFIGURE_FLAGS} ${opts[@]}"

@@ -37,7 +37,7 @@ CONFIG_OPTIONS+=" --prefix=$PRODUCT_INSTALL"
 CONFIG_OPTIONS+=" --with-libevent=$LIBEVENT_ROOT_DIR"
 CONFIG_OPTIONS+=" --with-hwloc=$HWLOC_ROOT_DIR"
 
-if [ -n ${SAT_DEBUG} ]; then
+if [ -n "$SAT_DEBUG" ]; then
     CONFIG_OPTIONS+=" --enable-debug"
 fi
 

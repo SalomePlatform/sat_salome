@@ -80,7 +80,7 @@ version_6_0_0_win :
 
 version_6_0_0_macOS :
 {
-    compil_script :  'ParaView-6.0.0.SH'
+    compil_script :  'ParaView-6.0.0.sh'
     archive_info : {archive_name : "ParaView-6.0.0-c61dcc8ee0.tar.gz"}
     depend : [
               'Python',

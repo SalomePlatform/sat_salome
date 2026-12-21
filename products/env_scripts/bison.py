@@ -16,4 +16,5 @@ def set_nativ_env(env):
     env.set('BISONROOT', '/usr')
     env.set('BISON_ROOT_DIR', '/usr')
     if platform.system() == "Darwin" :
-        env.prepend('PATH', '/opt/homebrew/opt/bison/bin')
+        if not env.is_defined('SAT_BREW_ENV'):
+            env.prepend('PATH', '/opt/homebrew/opt/bison/bin')

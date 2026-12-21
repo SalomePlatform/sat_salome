@@ -9,10 +9,7 @@ def set_env(env, prereq_dir, version):
     env.set('FTGL_ROOT_DIR', prereq_dir)    # update for cmake
     root = env.get('FTGLDIR')
 
-    if platform.system() == "Windows":
-        pass
-
-    elif platform.system() == "Darwin":
+    if platform.system() == "Darwin":
         env.prepend('PATH', os.path.join(root, 'bin'))
         env.prepend('DYLD_LIBRARY_PATH', os.path.join(root, 'lib'))
 

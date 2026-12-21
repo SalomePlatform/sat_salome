@@ -19,7 +19,7 @@ CMAKE_OPTIONS+=" -D--disable-cuda:BOOL=ON"
 CMAKE_OPTIONS+=" -DPython_EXECUTABLE=${PYTHONBIN}"
 
 if [ $DIST_NAME = "macOS" ]; then
-    export ROOT_INCLUDE_PATH=${BOOST_ROOT_DIR}/INSTALL/boost/include${ROOT_INCLUDE_PATH:+:$ROOT_INCLUDE_PATH}
+    export ROOT_INCLUDE_PATH=${BOOST_ROOT_DIR}/include${ROOT_INCLUDE_PATH:+:$ROOT_INCLUDE_PATH}
     BOOST_INC="$BOOST_ROOT_DIR/include"
     [ -f "$BOOST_INC/boost/coroutine2/all.hpp" ] || echo "coroutine2 absent de $BOOST_INC"
     # compilateur C++ : CMake lit CXXFLAGS au premier configure
