@@ -14,7 +14,7 @@ def set_env(env, prereq_dir, version):
     if platform.system() == "Windows" :
         env.prepend('PATH', os.path.join(prereq_dir, 'win64', 'vc14' ,'bin'))
 
-    if platform.system() == "Darwin" :
+    elif platform.system() == "Darwin" :
         env.prepend('PATH', os.path.join(prereq_dir, 'bin'))
         env.prepend('DYLD_LIBRARY_PATH', os.path.join(prereq_dir, 'lib'))
 
