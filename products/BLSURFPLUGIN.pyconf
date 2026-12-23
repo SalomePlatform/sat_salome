@@ -50,7 +50,7 @@ default_macOS :
 
 version_V9_16_0_macOS :
 {
-    patches : ["BLSURFPLUGIN.macos.arm64.patch"]
+    patches : ["blsurfplugin-pr1-v9_16_0-macos.patch"]
 }
 
 version_V8_4_0 :

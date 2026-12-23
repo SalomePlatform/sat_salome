@@ -1,0 +1,2594 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 149e524..e63a01f 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -93,6 +93,10 @@ FIND_PACKAGE(SalomeOpenCASCADE REQUIRED)
+ IF(SALOME_USE_OCCVIEWER OR SALOME_USE_VTKVIEWER OR SALOME_USE_GLVIEWER)
+   FIND_PACKAGE(SalomeOpenGL REQUIRED)
+ ENDIF()
++IF(APPLE)
++  # OpenGL is deprecated since macOS 10.14 but still provided by the system
++  ADD_DEFINITIONS(-DGL_SILENCE_DEPRECATION)
++ENDIF()
+ 
+ # Qt
+ FIND_PACKAGE(SalomeQt5 REQUIRED)
+@@ -394,6 +398,9 @@ SET(_${PROJECT_NAME}_exposed_targets
+     ImageComposer
+     SalomeApprc_utils
+ )
++IF(APPLE)
++  LIST(APPEND _${PROJECT_NAME}_exposed_targets MacOSTools)
++ENDIF()
+ 
+ IF(SALOME_USE_OCCVIEWER OR SALOME_USE_VTKVIEWER OR SALOME_USE_GLVIEWER AND NOT SUIT)
+   LIST(APPEND _${PROJECT_NAME}_exposed_targets
+diff --git a/bin/runLightSalome.csh b/bin/runLightSalome.csh
+index 8ee7cf4..93add95 100755
+--- a/bin/runLightSalome.csh
++++ b/bin/runLightSalome.csh
+@@ -149,6 +149,13 @@ end
+ 
+ if ( "${MY_PATH}" != "" ) setenv PATH ${MY_PATH}:${PATH}
+ if ( "${MY_LD_LIBRARY_PATH}" != "" ) setenv LD_LIBRARY_PATH ${MY_LD_LIBRARY_PATH}:${LD_LIBRARY_PATH}
++if ( `uname -s` == "Darwin" && "${MY_LD_LIBRARY_PATH}" != "" ) then
++    if ( $?DYLD_LIBRARY_PATH ) then
++        setenv DYLD_LIBRARY_PATH ${MY_LD_LIBRARY_PATH}:${DYLD_LIBRARY_PATH}
++    else
++        setenv DYLD_LIBRARY_PATH ${MY_LD_LIBRARY_PATH}
++    endif
++endif
+ if ( "${PYTHONPATH}" != "" ) setenv PYTHONPATH ${MY_PYTHONPATH}:${PYTHONPATH}
+ 
+ ###
+diff --git a/bin/runLightSalome.sh b/bin/runLightSalome.sh
+index f5a0138..89a8dee 100755
+--- a/bin/runLightSalome.sh
++++ b/bin/runLightSalome.sh
+@@ -240,6 +240,11 @@ run_light_salome()
+     LD_LIBRARY_PATH=${my_ld_library_path}:${LD_LIBRARY_PATH}
+     LD_LIBRARY_PATH=$(echo ${LD_LIBRARY_PATH} | sed -e "s,^:,,;s,:$,,;s,::\+,:,g")
+     export LD_LIBRARY_PATH
++    if [ "$(uname -s)" = "Darwin" ]; then
++        DYLD_LIBRARY_PATH=${my_ld_library_path}:${DYLD_LIBRARY_PATH}
++        DYLD_LIBRARY_PATH=$(echo ${DYLD_LIBRARY_PATH} | sed -e "s,^:,,;s,:$,,;s,::\+,:,g")
++        export DYLD_LIBRARY_PATH
++    fi
+     PYTHONPATH=${my_pythonpath}:${PYTHONPATH}
+     PYTHONPATH=$(echo ${PYTHONPATH} | sed -e "s,^:,,;s,:$,,;s,::\+,:,g")
+     export PYTHONPATH
+@@ -247,6 +252,17 @@ run_light_salome()
+     export LightAppConfig
+     SALOMEPATH=$(echo ${SALOMEPATH} | sed -e "s,^:,,;s,:$,,;s,::\+,:,g")
+     export SALOMEPATH
++    if [ "$(uname -s)" = "Darwin" ]; then
++        # BSD sed has no GNU "\+": the lines above leave the "::" in place,
++        # clean the variables again with an extended regular expression
++        PATH=$(echo ${PATH} | sed -E "s,:+,:,g;s,^:,,;s,:$,,")
++        LD_LIBRARY_PATH=$(echo ${LD_LIBRARY_PATH} | sed -E "s,:+,:,g;s,^:,,;s,:$,,")
++        DYLD_LIBRARY_PATH=$(echo ${DYLD_LIBRARY_PATH} | sed -E "s,:+,:,g;s,^:,,;s,:$,,")
++        PYTHONPATH=$(echo ${PYTHONPATH} | sed -E "s,:+,:,g;s,^:,,;s,:$,,")
++        LightAppConfig=$(echo ${LightAppConfig} | sed -E "s,:+,:,g;s,^:,,;s,:$,,")
++        SALOMEPATH=$(echo ${SALOMEPATH} | sed -E "s,:+,:,g;s,^:,,;s,:$,,")
++        export PATH LD_LIBRARY_PATH DYLD_LIBRARY_PATH PYTHONPATH LightAppConfig SALOMEPATH
++    fi
+ 
+     ###
+     # start application
+diff --git a/src/CAM/CAM_Application.cxx b/src/CAM/CAM_Application.cxx
+index 3539463..02b1aea 100644
+--- a/src/CAM/CAM_Application.cxx
++++ b/src/CAM/CAM_Application.cxx
+@@ -373,6 +373,31 @@ CAM_Module* CAM_Application::loadModule( const QString& modName, const bool show
+   }
+ #else
+   void* modLib = dlopen( libName.toUtf8(), RTLD_LAZY | RTLD_GLOBAL );
++#ifdef __APPLE__
++  // A bare library name depends on DYLD_LIBRARY_PATH (erased by SIP) or on
++  // the LC_RPATH of the caller: try <MODULE>_ROOT_DIR/lib/salome and
++  // GUI_ROOT_DIR/lib/salome before giving up.
++  if ( !modLib && !libName.contains( '/' ) )
++  {
++    QString firstError = QString::fromUtf8( dlerror() );
++    QStringList rootVars;
++    rootVars << QString( "%1_ROOT_DIR" ).arg( moduleName( modName ) ) << "GUI_ROOT_DIR";
++    foreach ( QString rootVar, rootVars )
++    {
++      QByteArray rootDir = qgetenv( rootVar.toLatin1().constData() );
++      if ( rootDir.isEmpty() )
++        continue;
++      QString fullName = QDir( QString::fromUtf8( rootDir ) ).filePath( "lib/salome/" + libName );
++      if ( QFileInfo( fullName ).exists() )
++        modLib = dlopen( fullName.toUtf8(), RTLD_LAZY | RTLD_GLOBAL );
++      if ( modLib )
++        break;
++    }
++    if ( !modLib )
++      err = QString( "Can not load library %1. %2" ).arg( libName ).arg( firstError );
++  }
++  else
++#endif
+   if ( !modLib )
+     err = QString( "Can not load library %1. %2" ).arg( libName ).arg( dlerror() );
+   else
+diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
+index 131a8bb..f90f7dd 100644
+--- a/src/CMakeLists.txt
++++ b/src/CMakeLists.txt
+@@ -20,6 +20,9 @@
+ ##
+ # Common packages
+ ##
++IF(APPLE)
++  ADD_SUBDIRECTORY(MacOSTools)
++ENDIF()
+ ADD_SUBDIRECTORY(Qtx)
+ ADD_SUBDIRECTORY(CASCatch)
+ ADD_SUBDIRECTORY(Style)
+diff --git a/src/Event/SALOME_Event.cxx b/src/Event/SALOME_Event.cxx
+index 12c88fb..8852ca8 100644
+--- a/src/Event/SALOME_Event.cxx
++++ b/src/Event/SALOME_Event.cxx
+@@ -191,8 +191,10 @@ void SALOME_Event::GetSessionThread(){
+ */
+ bool SALOME_Event::IsSessionThread(){
+   bool aResult = false;
+-#ifdef WIN32
++#if defined(WIN32)
+   aResult = myThread == ::GetCurrentThreadId();
++#elif defined(__APPLE__)
++  aResult = pthread_equal( myThread, pthread_self() ) != 0;
+ #else
+   aResult = myThread == pthread_self();
+ #endif
+diff --git a/src/GLViewer/GLViewer_MimeData.cxx b/src/GLViewer/GLViewer_MimeData.cxx
+index 504588a..30ed57e 100644
+--- a/src/GLViewer/GLViewer_MimeData.cxx
++++ b/src/GLViewer/GLViewer_MimeData.cxx
+@@ -71,7 +71,12 @@ bool GLViewer_MimeData::setObjects( QList<GLViewer_Object*> theObjects )
+         }
+ 
+         int aCurIndex = anIndex;
++#ifdef __APPLE__
++        const QByteArray aTypesBytes = aTypes.toLatin1(); // keep the buffer alive
++        const char* aStr = aTypesBytes.constData();
++#else
+         const char* aStr = aTypes.toLatin1().constData();
++#endif
+ 
+         for( j = 0 ; anIndex < aCurIndex + aStrByteSize; aPointer++, anIndex++, j++ )
+             myByteArray[anIndex] = aStr[j];
+diff --git a/src/GLViewer/GLViewer_Object.cxx b/src/GLViewer/GLViewer_Object.cxx
+index f1ba589..1ed7dd9 100644
+--- a/src/GLViewer/GLViewer_Object.cxx
++++ b/src/GLViewer/GLViewer_Object.cxx
+@@ -142,8 +142,16 @@ QByteArray GLViewer_Object::getByteCopy()
+     int i = 0;
+     int anISize = sizeof( int );
+ 
++#ifdef __APPLE__
++    // keep the temporary byte arrays alive while their data are used
++    const QByteArray aTypeBytes = myType.toLatin1();
++    const QByteArray aToolTipBytes = myToolTipText.toUtf8();
++    const char* aTypeStr = aTypeBytes.constData();
++    const char* aToolTipStr = aToolTipBytes.constData();
++#else
+     const char* aTypeStr = myType.toLatin1().constData();
+     const char* aToolTipStr = myToolTipText.toUtf8().constData();
++#endif
+ 
+     int aTypeLength = myType.length();
+     int aToolTipLength = myToolTipText.length();
+diff --git a/src/GLViewer/GLViewer_Text.cxx b/src/GLViewer/GLViewer_Text.cxx
+index 6e0b5f9..95d2d9e 100644
+--- a/src/GLViewer/GLViewer_Text.cxx
++++ b/src/GLViewer/GLViewer_Text.cxx
+@@ -96,7 +96,12 @@ QByteArray GLViewer_Text::getByteCopy() const
+     int aR = myColor.red();
+     int aG = myColor.green();
+     int aB = myColor.blue();
++#ifdef __APPLE__
++    const QByteArray aTextBytes = myText.toLatin1(); // keep the buffer alive
++    const char* aStr = aTextBytes.constData();
++#else
+     const char* aStr = myText.toLatin1().constData();
++#endif
+ 
+     int anISize = sizeof( int );    
+     QByteArray aResult;
+@@ -131,7 +136,12 @@ QByteArray GLViewer_Text::getByteCopy() const
+     for( ; i < 7*anISize + aTextSize; i++, aPointer++ )
+         aResult[i] = *aPointer;
+ 
++#ifdef __APPLE__
++    const QByteArray aFontBytes = myQFont.toString().toLatin1(); // keep the buffer alive
++    const char* aFontStr = aFontBytes.constData();
++#else
+     const char* aFontStr = myQFont.toString().toLatin1().constData();
++#endif
+     int aFontSize = myQFont.toString().length();
+ 
+     for( i = 0; i < aFontSize; i++ )
+diff --git a/src/LightApp/LightApp_Application.cxx b/src/LightApp/LightApp_Application.cxx
+index 0f84794..a4ce5d1 100644
+--- a/src/LightApp/LightApp_Application.cxx
++++ b/src/LightApp/LightApp_Application.cxx
+@@ -399,6 +399,16 @@ LightApp_Application::LightApp_Application()
+   QPixmap aLogo = aResMgr->loadPixmap( "LightApp", tr( "APP_DEFAULT_ICO" ), false );
+ 
+   desktop()->setWindowIcon( aLogo );
++#ifdef __APPLE__
++  // On macOS the Dock icon is the application icon, not the window icon.
++  // SALOME_APP_ICON (set by the launcher of the SALOME.app bundle) gives the
++  // icon of the bundle; default: the SALOME logo.
++  QString aDockIcon = QString::fromLocal8Bit( qgetenv( "SALOME_APP_ICON" ) );
++  if ( !aDockIcon.isEmpty() && QFile::exists( aDockIcon ) )
++    QApplication::setWindowIcon( QIcon( aDockIcon ) );
++  else
++    QApplication::setWindowIcon( QIcon( aLogo ) );
++#endif
+   desktop()->setDockableMenuBar( false );
+   desktop()->setDockableStatusBar( false );
+ 
+@@ -1624,6 +1634,10 @@ protected:
+       // remove LD_LIBRARY_PATH from the environement before starting launcher to avoid bad interactions.
+       // (especially in the case of universal binaries)
+       env.remove("LD_LIBRARY_PATH");
++#ifdef __APPLE__
++      env.remove("DYLD_LIBRARY_PATH");
++      env.remove("DYLD_FALLBACK_LIBRARY_PATH");
++#endif
+ #endif
+       QProcess* proc = new QProcess();
+       proc->setProcessEnvironment(env);
+@@ -1657,8 +1671,10 @@ void LightApp_Application::showHelp( const QString& path )
+ 
+   if ( useExternalBrowser )
+   {
+-#ifdef WIN32
++#if defined(WIN32)
+     QString browser = resMgr->stringValue( "ExternalBrowser", "winapplication" ) ;
++#elif defined(__APPLE__)
++    QString browser = resMgr->stringValue( "ExternalBrowser", "macapplication" );
+ #else
+     QString browser = resMgr->stringValue( "ExternalBrowser", "application" );
+ #endif
+@@ -2856,12 +2872,15 @@ void LightApp_Application::createPreferences( LightApp_Preferences* pref )
+   // ... "Help browser" group <<start>>
+ #ifndef DISABLE_QTXWEBBROWSER
+   int extgroup = pref->addPreference( tr( "PREF_GROUP_EXT_BROWSER" ), genTab, LightApp_Preferences::Auto, "ExternalBrowser", "use_external_browser");
++
+ #else
+   int extgroup = pref->addPreference( tr( "PREF_GROUP_EXT_BROWSER" ), genTab );
+ #endif
+ 
+ #ifdef WIN32
+   QString platform = "winapplication";
++#elif defined(__APPLE__)
++  QString platform = "macapplication";
+ #else
+   QString platform = "application";
+ #endif
+@@ -4669,7 +4688,23 @@ bool LightApp_Application::checkModule( const QString& title )
+ #if defined(WIN32)
+   paths = QString( Qtx::getenv( "PATH" ) ).split( ";", QString::SkipEmptyParts );
+ #elif defined(__APPLE__)
++  // DYLD_LIBRARY_PATH is erased by SIP when going through /bin/sh, and may be
++  // empty in a bundle relocated with rpaths: also look in LD_LIBRARY_PATH,
++  // DYLD_FALLBACK_LIBRARY_PATH and in <MODULE>_ROOT_DIR/lib/salome
++  // (GUI_ROOT_DIR/lib/salome for the SalomePyQt GUI library).
+   paths = QString( Qtx::getenv( "DYLD_LIBRARY_PATH" ) ).split( ":", QString::SkipEmptyParts );
++  paths += QString( Qtx::getenv( "DYLD_FALLBACK_LIBRARY_PATH" ) ).split( ":", QString::SkipEmptyParts );
++  paths += QString( Qtx::getenv( "LD_LIBRARY_PATH" ) ).split( ":", QString::SkipEmptyParts );
++  {
++    QStringList rootVars;
++    rootVars << QString( "%1_ROOT_DIR" ).arg( name ) << "GUI_ROOT_DIR";
++    foreach ( QString rootVar, rootVars )
++    {
++      QString rootDir = Qtx::getenv( rootVar );
++      if ( !rootDir.isEmpty() )
++        paths << Qtx::addSlash( rootDir ) + "lib/salome";
++    }
++  }
+ #else
+   paths = QString( Qtx::getenv( "LD_LIBRARY_PATH" ) ).split( ":", QString::SkipEmptyParts );
+ #endif
+diff --git a/src/LightApp/LightApp_Msg.cxx b/src/LightApp/LightApp_Msg.cxx
+index 4d1247b..079f3ac 100644
+--- a/src/LightApp/LightApp_Msg.cxx
++++ b/src/LightApp/LightApp_Msg.cxx
+@@ -23,6 +23,9 @@ Message* Context::GetMessagebySrc(const QString& src)
+         i++;
+     if (i < Message_list.size())
+         return &Message_list[i];
++#ifdef __APPLE__
++    return nullptr;
++#endif
+ }
+ 
+ 
+diff --git a/src/LightApp/resources/LightApp.xml b/src/LightApp/resources/LightApp.xml
+index 01df0ae..0ca73bb 100644
+--- a/src/LightApp/resources/LightApp.xml
++++ b/src/LightApp/resources/LightApp.xml
+@@ -319,6 +319,7 @@
+     <parameter name="winapplication"       value="C:\Program Files\Internet Explorer\iexplore.exe" />
+     <parameter name="use_external_browser" value="false" />
+     <parameter name="application"          value="/usr/bin/firefox" />
++    <parameter name="macapplication"       value="/usr/bin/open" />
+     <parameter name="parameters"           value="" />
+   </section>
+   <section name="add_help">
+diff --git a/src/MacOSTools/CMakeLists.txt b/src/MacOSTools/CMakeLists.txt
+new file mode 100644
+index 0000000..7f2a0c8
+--- /dev/null
++++ b/src/MacOSTools/CMakeLists.txt
+@@ -0,0 +1,35 @@
++# Copyright (C) 2026  CEA, EDF, OPEN CASCADE
++#
++# This library is free software; you can redistribute it and/or
++# modify it under the terms of the GNU Lesser General Public
++# License as published by the Free Software Foundation; either
++# version 2.1 of the License, or (at your option) any later version.
++#
++# This library is distributed in the hope that it will be useful,
++# but WITHOUT ANY WARRANTY; without even the implied warranty of
++# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++# Lesser General Public License for more details.
++#
++# You should have received a copy of the GNU Lesser General Public
++# License along with this library; if not, write to the Free Software
++# Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307 USA
++#
++# See http://www.salome-platform.org/ or email : webmaster.salome@opencascade.com
++#
++
++# macOS only module (see src/CMakeLists.txt)
++
++INCLUDE(UseQtExt)
++
++INCLUDE_DIRECTORIES(${QT_INCLUDES})
++ADD_DEFINITIONS(${QT_DEFINITIONS})
++
++SET(MacOSTools_HEADERS MacOSTools.h)
++SET(MacOSTools_SOURCES MacOSTools.mm)
++SET_SOURCE_FILES_PROPERTIES(MacOSTools.mm PROPERTIES COMPILE_FLAGS "-x objective-c++")
++
++ADD_LIBRARY(MacOSTools ${MacOSTools_SOURCES})
++TARGET_LINK_LIBRARIES(MacOSTools ${QT_LIBRARIES} "-framework AppKit")
++INSTALL(TARGETS MacOSTools EXPORT ${PROJECT_NAME}TargetGroup DESTINATION ${SALOME_INSTALL_LIBS})
++
++INSTALL(FILES ${MacOSTools_HEADERS} DESTINATION ${SALOME_INSTALL_HEADERS})
+diff --git a/src/MacOSTools/MacOSTools.h b/src/MacOSTools/MacOSTools.h
+new file mode 100644
+index 0000000..d3d1da1
+--- /dev/null
++++ b/src/MacOSTools/MacOSTools.h
+@@ -0,0 +1,51 @@
++// Copyright (C) 2026  CEA, EDF, OPEN CASCADE
++//
++// This library is free software; you can redistribute it and/or
++// modify it under the terms of the GNU Lesser General Public
++// License as published by the Free Software Foundation; either
++// version 2.1 of the License, or (at your option) any later version.
++//
++// This library is distributed in the hope that it will be useful,
++// but WITHOUT ANY WARRANTY; without even the implied warranty of
++// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++// Lesser General Public License for more details.
++//
++// You should have received a copy of the GNU Lesser General Public
++// License along with this library; if not, write to the Free Software
++// Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307 USA
++//
++// See http://www.salome-platform.org/ or email : webmaster.salome@opencascade.com
++//
++
++#ifndef MACOSTOOLS_H
++#define MACOSTOOLS_H
++
++class QEvent;
++class QWidget;
++
++// macOS only tools
++namespace MacOSTools
++{
++  // Keeps the non-modal dialogs above their parent window, as on Linux
++  // (SALOME_MACOS_NO_CHILD_WINDOWS=1 restores the previous behaviour).
++  void installChildWindowsFilter();
++
++  // Mouse/wheel event converted to the physical pixels of the widget's screen
++  // (coordinates expected by OCCT). The copy is deleted with this object.
++  class ScaledEvent
++  {
++  public:
++    ScaledEvent();
++    ~ScaledEvent();
++
++    QEvent* scale( QEvent*, const QWidget*, bool toMultiply = true );
++
++  private:
++    ScaledEvent( const ScaledEvent& ) = delete;
++    ScaledEvent& operator=( const ScaledEvent& ) = delete;
++
++    QEvent* myCopy;
++  };
++}
++
++#endif
+diff --git a/src/MacOSTools/MacOSTools.mm b/src/MacOSTools/MacOSTools.mm
+new file mode 100644
+index 0000000..31b6926
+--- /dev/null
++++ b/src/MacOSTools/MacOSTools.mm
+@@ -0,0 +1,167 @@
++// Copyright (C) 2026  CEA, EDF, OPEN CASCADE
++//
++// This library is free software; you can redistribute it and/or
++// modify it under the terms of the GNU Lesser General Public
++// License as published by the Free Software Foundation; either
++// version 2.1 of the License, or (at your option) any later version.
++//
++// This library is distributed in the hope that it will be useful,
++// but WITHOUT ANY WARRANTY; without even the implied warranty of
++// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++// Lesser General Public License for more details.
++//
++// You should have received a copy of the GNU Lesser General Public
++// License along with this library; if not, write to the Free Software
++// Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307 USA
++//
++// See http://www.salome-platform.org/ or email : webmaster.salome@opencascade.com
++//
++
++#include "MacOSTools.h"
++
++#include <QCoreApplication>
++#include <QtGlobal>
++#include <QMouseEvent>
++#include <QPointer>
++#include <QTimer>
++#include <QWheelEvent>
++#include <QWidget>
++
++#import <AppKit/AppKit.h>
++
++namespace
++{
++  NSWindow* nativeWindow( const QWidget* w )
++  {
++    const WId anId = w ? w->internalWinId() : 0;
++    return anId ? [reinterpret_cast<NSView*>( anId ) window] : nil;
++  }
++
++  // Parent window of a non-modal window or dialog (transient window on Linux)
++  QWidget* parentWindow( QWidget* w )
++  {
++    if ( !w || !w->isWindow() || !w->isVisible() || w->isModal() || !w->parentWidget() )
++      return 0;
++
++    const Qt::WindowType aType = w->windowType();
++    if ( ( aType != Qt::Window && aType != Qt::Dialog ) || ( w->windowFlags() & Qt::WindowStaysOnTopHint ) )
++      return 0;
++
++    QWidget* aParent = w->parentWidget()->window();
++    return aParent != w && aParent->isVisible() ? aParent : 0;
++  }
++
++  void attach( QWidget* w )
++  {
++    NSWindow* aChild  = nativeWindow( w );
++    NSWindow* aParent = nativeWindow( parentWindow( w ) );
++    if ( !aChild || !aParent || aChild == aParent || [aChild parentWindow] == aParent )
++      return;
++    if ( ![aChild isVisible] || ![aParent isVisible] )
++      return;
++    for ( NSWindow* aWin = aParent; aWin; aWin = [aWin parentWindow] )
++      if ( aWin == aChild )
++        return;
++
++    [[aChild parentWindow] removeChildWindow: aChild];
++    [aParent addChildWindow: aChild ordered: NSWindowAbove];
++  }
++
++  void detach( QWidget* w )
++  {
++    NSWindow* aChild = nativeWindow( w );
++    [[aChild parentWindow] removeChildWindow: aChild];
++  }
++
++  class ChildWindowsFilter : public QObject
++  {
++  public:
++    ChildWindowsFilter( QObject* theParent ) : QObject( theParent )
++    {
++      setObjectName( "MacOSTools_ChildWindowsFilter" );
++    }
++
++  protected:
++    bool eventFilter( QObject* o, QEvent* e ) override
++    {
++      const QEvent::Type aType = e->type();
++      if ( ( aType == QEvent::Show || aType == QEvent::Hide ) && o->isWidgetType() &&
++           static_cast<QWidget*>( o )->isWindow() )
++      {
++        QWidget* w = static_cast<QWidget*>( o );
++        if ( aType == QEvent::Hide )
++          detach( w );
++        else
++        {
++          // the native window is shown after QEvent::Show
++          QPointer<QWidget> aWidget( w );
++          QTimer::singleShot( 0, this, [aWidget]() { if ( aWidget ) attach( aWidget ); } );
++        }
++      }
++      return QObject::eventFilter( o, e );
++    }
++  };
++
++  QPointF scaled( const QPointF& thePos, const double theFactor )
++  {
++    return QPointF( thePos.x() * theFactor, thePos.y() * theFactor );
++  }
++}
++
++void MacOSTools::installChildWindowsFilter()
++{
++  // SALOME_MACOS_NO_CHILD_WINDOWS=1: dialogs independent of their parent (previous behaviour)
++  if ( !qgetenv( "SALOME_MACOS_NO_CHILD_WINDOWS" ).isEmpty() )
++    return;
++
++  QCoreApplication* app = QCoreApplication::instance();
++  if ( app && !app->findChild<QObject*>( "MacOSTools_ChildWindowsFilter", Qt::FindDirectChildrenOnly ) )
++    app->installEventFilter( new ChildWindowsFilter( app ) );
++}
++
++MacOSTools::ScaledEvent::ScaledEvent()
++: myCopy( 0 )
++{
++}
++
++MacOSTools::ScaledEvent::~ScaledEvent()
++{
++  delete myCopy;
++}
++
++QEvent* MacOSTools::ScaledEvent::scale( QEvent* e, const QWidget* w, bool toMultiply )
++{
++  double aFactor = w ? w->devicePixelRatioF() : 1.0;
++  if ( qFuzzyCompare( aFactor, 1.0 ) )
++    return e;
++  if ( !toMultiply )
++    aFactor = 1.0 / aFactor;
++
++  QEvent* aCopy = 0;
++  switch ( e->type() )
++  {
++    case QEvent::MouseButtonPress:
++    case QEvent::MouseButtonRelease:
++    case QEvent::MouseMove:
++    case QEvent::MouseButtonDblClick:
++    {
++      QMouseEvent* me = static_cast<QMouseEvent*>( e );
++      aCopy = new QMouseEvent( me->type(), scaled( me->localPos(), aFactor ), scaled( me->globalPos(), aFactor ),
++                               me->button(), me->buttons(), me->modifiers() );
++      break;
++    }
++    case QEvent::Wheel:
++    {
++      QWheelEvent* we = static_cast<QWheelEvent*>( e );
++      aCopy = new QWheelEvent( scaled( we->posF(), aFactor ), we->globalPosF(), we->pixelDelta(), we->angleDelta(),
++                               we->buttons(), we->modifiers(), we->phase(), we->inverted(), we->source() );
++      break;
++    }
++    default:
++      return e;
++  }
++
++  delete myCopy;
++  myCopy = aCopy;
++  return aCopy;
++}
+diff --git a/src/OCCViewer/CMakeLists.txt b/src/OCCViewer/CMakeLists.txt
+index c7d9d60..20f28f4 100644
+--- a/src/OCCViewer/CMakeLists.txt
++++ b/src/OCCViewer/CMakeLists.txt
+@@ -52,6 +52,11 @@ SET(_link_LIBRARIES
+   CASCatch qtx suit ViewerTools ViewerData OpenGLUtils
+ )
+ 
++IF(APPLE)
++  INCLUDE_DIRECTORIES(${PROJECT_SOURCE_DIR}/src/MacOSTools)
++  LIST(APPEND _link_LIBRARIES MacOSTools)
++ENDIF()
++
+ # --- headers ---
+ 
+ # header files / to be processed by moc
+diff --git a/src/OCCViewer/OCCViewer_CocoaWindow.h b/src/OCCViewer/OCCViewer_CocoaWindow.h
+new file mode 100644
+index 0000000..e8df15c
+--- /dev/null
++++ b/src/OCCViewer/OCCViewer_CocoaWindow.h
+@@ -0,0 +1,52 @@
++// Copyright (C) 2026  CEA, EDF, OPEN CASCADE
++//
++// This library is free software; you can redistribute it and/or
++// modify it under the terms of the GNU Lesser General Public
++// License as published by the Free Software Foundation; either
++// version 2.1 of the License, or (at your option) any later version.
++//
++// This library is distributed in the hope that it will be useful,
++// but WITHOUT ANY WARRANTY; without even the implied warranty of
++// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++// Lesser General Public License for more details.
++//
++// You should have received a copy of the GNU Lesser General Public
++// License along with this library; if not, write to the Free Software
++// Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307 USA
++//
++// See http://www.salome-platform.org/ or email : webmaster.salome@opencascade.com
++//
++
++#ifndef OCCVIEWER_COCOAWINDOW_H
++#define OCCVIEWER_COCOAWINDOW_H
++
++#ifdef __APPLE__
++
++#include <Cocoa_Window.hxx>
++
++#include <QPointer>
++#include <QWidget>
++
++// Cocoa_Window::Size() is in points but OCCT renders in physical pixels (x2 on
++// Retina): report the size in pixels, as WNT_Window and Xw_Window do.
++class OCCViewer_CocoaWindow : public Cocoa_Window
++{
++public:
++  OCCViewer_CocoaWindow( NSView* theView, QWidget* theWidget )
++  : Cocoa_Window( theView ), myWidget( theWidget ) {}
++
++  virtual void Size( Standard_Integer& theWidth, Standard_Integer& theHeight ) const override
++  {
++    Cocoa_Window::Size( theWidth, theHeight );
++    const double aRatio = myWidget.isNull() ? 1.0 : myWidget->devicePixelRatioF();
++    theWidth  = qRound( theWidth  * aRatio );
++    theHeight = qRound( theHeight * aRatio );
++  }
++
++private:
++  QPointer<QWidget> myWidget;
++};
++
++#endif // __APPLE__
++
++#endif
+diff --git a/src/OCCViewer/OCCViewer_VService.cxx b/src/OCCViewer/OCCViewer_VService.cxx
+index 39b9691..76bf6bc 100644
+--- a/src/OCCViewer/OCCViewer_VService.cxx
++++ b/src/OCCViewer/OCCViewer_VService.cxx
+@@ -32,6 +32,8 @@
+ #include <WNT_Window.hxx>
+ #elif defined(__APPLE__)
+ #include <Cocoa_Window.hxx>
++#include "OCCViewer_CocoaWindow.h"
++#include <QWidget>
+ #else
+ #include <Xw_Window.hxx>
+ #endif
+@@ -53,7 +55,7 @@ Handle(Aspect_Window) OCCViewer_VService::CreateWindow( const Handle(V3d_View)&
+ #if defined(WIN32)
+   Handle(WNT_Window) viewWindow = new WNT_Window( aWindowHandle );
+ #elif defined(__APPLE__)
+-  Handle(Cocoa_Window) viewWindow = new Cocoa_Window( (NSView*)winId );
++  Handle(Cocoa_Window) viewWindow = new OCCViewer_CocoaWindow( (NSView*)winId, QWidget::find( winId ) );
+ #else
+   Handle(Aspect_DisplayConnection) aDispConnection = view->Viewer()->Driver()->GetDisplayConnection();
+   Handle(Xw_Window) viewWindow = new Xw_Window( aDispConnection, aWindowHandle );
+diff --git a/src/OCCViewer/OCCViewer_ViewPort3d.cxx b/src/OCCViewer/OCCViewer_ViewPort3d.cxx
+index e24b6f9..2607886 100644
+--- a/src/OCCViewer/OCCViewer_ViewPort3d.cxx
++++ b/src/OCCViewer/OCCViewer_ViewPort3d.cxx
+@@ -694,6 +694,18 @@ void OCCViewer_ViewPort3d::resizeEvent( QResizeEvent* e )
+   emit vpResizeEvent( e );
+ }
+ 
++#ifdef __APPLE__
++/*!
++  Resizes the OCCT window when the pixel ratio changes (Retina <-> non-Retina screen)
++*/
++bool OCCViewer_ViewPort3d::event( QEvent* e )
++{
++  if ( e->type() == QEvent::ScreenChangeInternal )
++    QTimer::singleShot( 0, this, SLOT( repaintViewAfterMove() ) );
++  return OCCViewer_ViewPort::event( e );
++}
++#endif
++
+ /*!
+   Moved the viewport
+ */
+@@ -752,7 +764,11 @@ void OCCViewer_ViewPort3d::rotateXY( double degrees )
+   if (myIsRotating)
+     stopRotation();
+ 
++#ifdef __APPLE__
++  int x = qRound( width() * devicePixelRatioF() / 2. ), y = qRound( height() * devicePixelRatioF() / 2. );
++#else
+   int x = width()/2, y = height()/2;
++#endif
+   double X, Y, Z;
+   activeView()->Convert( x, y, X, Y, Z );
+   activeView()->Rotate( 0, 0, degrees * M_PI / 180., X, Y, Z );
+diff --git a/src/OCCViewer/OCCViewer_ViewPort3d.h b/src/OCCViewer/OCCViewer_ViewPort3d.h
+index 1db465b..b58812c 100644
+--- a/src/OCCViewer/OCCViewer_ViewPort3d.h
++++ b/src/OCCViewer/OCCViewer_ViewPort3d.h
+@@ -116,6 +116,9 @@ private slots:
+ 
+ protected:
+     // EVENTS
++#ifdef __APPLE__
++  virtual bool          event( QEvent* );
++#endif
+   virtual void          paintEvent( QPaintEvent* );
+   virtual void          resizeEvent( QResizeEvent* );
+ 
+diff --git a/src/OCCViewer/OCCViewer_ViewSketcher.cxx b/src/OCCViewer/OCCViewer_ViewSketcher.cxx
+index 71cd107..2c35857 100644
+--- a/src/OCCViewer/OCCViewer_ViewSketcher.cxx
++++ b/src/OCCViewer/OCCViewer_ViewSketcher.cxx
+@@ -22,6 +22,10 @@
+ #include "OCCViewer_ViewPort3d.h"
+ #include "ViewerTools_ScreenScaling.h"
+ 
++#ifdef __APPLE__
++#include <MacOSTools.h>
++#endif
++
+ #include "QtxRubberBand.h"
+ 
+ #include <QApplication>
+@@ -124,11 +128,17 @@ bool OCCViewer_ViewSketcher::eventFilter( QObject* o, QEvent* e )
+   OCCViewer_ViewPort3d* avp = mypViewWindow->getViewPort();
+ 
+   // We need to downscale only non-system events here
++#ifdef __APPLE__
++  MacOSTools::ScaledEvent aScaledEvent;
++  if (!e->spontaneous())
++    e = aScaledEvent.scale(e, avp, false);
++#else
+   if (!e->spontaneous())
+   {
+     // Make a copy event with updated coordinates
+     e = ViewerTools_ScreenScaling::getDpiAwareEvent(e, false);
+   }
++#endif
+ 
+   QMouseEvent* me = (QMouseEvent*)e;
+   SketchState state = EnTrain;
+diff --git a/src/OCCViewer/OCCViewer_ViewWindow.cxx b/src/OCCViewer/OCCViewer_ViewWindow.cxx
+index db9d5a4..3badf1f 100644
+--- a/src/OCCViewer/OCCViewer_ViewWindow.cxx
++++ b/src/OCCViewer/OCCViewer_ViewWindow.cxx
+@@ -42,6 +42,10 @@
+ #include "OCCViewer_Utilities.h"
+ #include "ViewerTools_ScreenScaling.h"
+ 
++#ifdef __APPLE__
++#include <MacOSTools.h>
++#endif
++
+ #include <SUIT_Desktop.h>
+ #include <SUIT_Session.h>
+ #include <SUIT_ViewManager.h>
+@@ -373,9 +377,16 @@ OCCViewer_ViewWindow::getButtonState( QMouseEvent* theEvent, int theInteractionS
+ */
+ bool OCCViewer_ViewWindow::eventFilter( QObject* watched, QEvent* e )
+ {
++#ifdef __APPLE__
++  MacOSTools::ScaledEvent aScaledEvent;
++#endif
+   if ( watched == myViewPort ) {
++#ifdef __APPLE__
++    e = aScaledEvent.scale( e, myViewPort );
++#else
+     // Makes a copy event with updated coordinates if we need so
+     e = ViewerTools_ScreenScaling::getDpiAwareEvent(e);
++#endif
+ 
+     int aType = e->type();
+     switch(aType) {
+@@ -415,6 +426,9 @@ bool OCCViewer_ViewWindow::eventFilter( QObject* watched, QEvent* e )
+           double delta = (double)( aEvent->delta() ) / ( 15 * 8 );
+           int x  = aEvent->x();
+           int y  = aEvent->y();
++#ifdef __APPLE__
++          delta *= myViewPort->devicePixelRatioF();
++#endif
+           int x1 = (int)( aEvent->x() + width()*delta/100 );
+           int y1 = (int)( aEvent->y() + height()*delta/100 );
+           myViewPort->zoom( x, y, x1, y1 );
+@@ -1085,7 +1099,11 @@ void OCCViewer_ViewWindow::vpMouseReleaseEvent(QMouseEvent* theEvent)
+       if(theEvent->button() == Qt::RightButton && prevState == -1)
+       {
+         // We need to pass unscaled coordinates to get a menu painted in a right place.
++#ifdef __APPLE__
++        const double pixelRatio = myViewPort->devicePixelRatioF();
++#else
+         const double pixelRatio = ViewerTools_ScreenScaling::getPR();
++#endif
+         QContextMenuEvent aEvent( QContextMenuEvent::Mouse,
+                                   theEvent->pos() / pixelRatio, theEvent->globalPos() / pixelRatio );
+         emit contextMenuRequested( &aEvent );
+@@ -3162,7 +3180,11 @@ void OCCViewer_ViewWindow::onSketchingFinished()
+ 
+     // Sketcher uses unscaled coordinates to draw a rubber band,
+     // then we need to scale them here for proper selection.
++#ifdef __APPLE__
++    const double pixelRatio = myViewPort->devicePixelRatioF();
++#else
+     const double pixelRatio = ViewerTools_ScreenScaling::getPR();
++#endif
+ 
+     switch( mypSketcher->type() )
+     {
+@@ -3516,11 +3538,17 @@ bool OCCViewer_ViewWindow::isQuadBufferSupport() const
+ 
+ bool OCCViewer_ViewWindow::isOpenGlStereoSupport() const
+ {
++#ifdef __APPLE__
++  // No quad-buffered stereo on macOS, and glGetBooleanv() would be called
++  // on whatever context is current (or none: crash).
++  return false;
++#else
+   GLboolean support[1];
+   glGetBooleanv (GL_STEREO, support);
+   if ( support[0] )
+     return true;
+   return false;
++#endif
+ }
+ 
+ // obsolete
+@@ -3823,7 +3851,12 @@ void OCCViewer_ViewWindow::projAndPanToGravity(V3d_TypeOfOrientation CamOri)
+   if( USE_XY )
+   {
+     const double EPS = 1E-6;
++#ifdef __APPLE__
++    int xp = qRound( myViewPort->width() * myViewPort->devicePixelRatioF() / 2. );
++    int yp = qRound( myViewPort->height() * myViewPort->devicePixelRatioF() / 2. );
++#else
+     int xp = myViewPort->width()/2, yp = myViewPort->height()/2;
++#endif
+     aView3d->Convert( xp, yp, X, Y, Z );
+ 
+     gp_Dir d = aView3d->Camera()->Direction();
+diff --git a/src/OCCViewer/OCCViewer_ViewportInputFilter.cxx b/src/OCCViewer/OCCViewer_ViewportInputFilter.cxx
+index e0a683a..a95d376 100644
+--- a/src/OCCViewer/OCCViewer_ViewportInputFilter.cxx
++++ b/src/OCCViewer/OCCViewer_ViewportInputFilter.cxx
+@@ -26,6 +26,10 @@
+ #include "OCCViewer_ViewWindow.h"
+ #include "OCCViewer_ViewPort3d.h"
+ 
++#ifdef __APPLE__
++#include <MacOSTools.h>
++#endif
++
+ #include <QMouseEvent>
+ #include <QKeyEvent>
+ 
+@@ -107,6 +111,11 @@ bool OCCViewer_ViewportInputFilter::eventFilter( QObject* theObject, QEvent* the
+     return false;
+   }
+ 
++#ifdef __APPLE__
++  MacOSTools::ScaledEvent aScaledEvent;
++  theEvent = aScaledEvent.scale( theEvent, aViewPort );
++#endif
++
+   switch ( theEvent->type() )
+   {
+     case QEvent::MouseMove           : return mouseMove( (QMouseEvent*)theEvent, aViewPort );
+diff --git a/src/OpenGLUtils/OpenGLUtils_FrameBuffer.cxx b/src/OpenGLUtils/OpenGLUtils_FrameBuffer.cxx
+index 8287504..e09836a 100644
+--- a/src/OpenGLUtils/OpenGLUtils_FrameBuffer.cxx
++++ b/src/OpenGLUtils/OpenGLUtils_FrameBuffer.cxx
+@@ -35,25 +35,8 @@
+ # ifndef GLX_GLXEXT_LEGACY
+ #  define GLX_GLXEXT_LEGACY
+ # endif
+-#ifdef __APPLE__
+-#import <mach-o/dyld.h>
+-#import <stdlib.h>
+-#import <string.h>
+-void * glXGetProcAddressARB (const GLubyte *name)
+ 
+-{
+-    NSSymbol symbol;
+-    char *symbolName;
+-    symbolName = (char *)malloc (strlen ((const char *)name) + 2); // 1
+-    strcpy(symbolName + 1, (const char *)name); // 2
+-    symbolName[0] = '_'; // 3
+-    symbol = NULL;
+-    if (NSIsSymbolNameDefined (symbolName)) // 4
+-        symbol = NSLookupAndBindSymbol (symbolName);
+-    free (symbolName); // 5
+-    return symbol ? NSAddressOfSymbol (symbol) : NULL; // 6
+-}
+-#else
++#ifndef __APPLE__
+ # include <GL/glx.h>
+ #endif
+ # include <dlfcn.h>
+@@ -110,10 +93,20 @@ static PFNGLRENDERBUFFERSTORAGEEXTPROC vglRenderbufferStorageEXT = NULL;
+ static PFNGLFRAMEBUFFERRENDERBUFFEREXTPROC vglFramebufferRenderbufferEXT = NULL;
+ static PFNGLDELETERENDERBUFFERSEXTPROC vglDeleteRenderbuffersEXT = NULL;
+ 
+-#ifndef WIN32
+-#define GL_GetProcAddress( x ) glXGetProcAddressARB( (const GLubyte*)x )
+-#else
++#if defined(WIN32)
+ #define GL_GetProcAddress( x ) wglGetProcAddress( (const LPCSTR)x )
++#elif defined(__APPLE__)
++// Look the entry points up in the system OpenGL framework only (a flat
++// RTLD_DEFAULT lookup may find another libGL loaded in the process).
++static void* GUI_AppleGetProcAddress( const char* theName )
++{
++  static void* aLib = dlopen( "/System/Library/Frameworks/OpenGL.framework/OpenGL",
++                              RTLD_LAZY | RTLD_LOCAL );
++  return aLib ? dlsym( aLib, theName ) : NULL;
++}
++#define GL_GetProcAddress( x ) GUI_AppleGetProcAddress( x )
++#else
++#define GL_GetProcAddress( x ) glXGetProcAddressARB( (const GLubyte*)x )
+ #endif
+ 
+ bool InitializeEXT()
+@@ -153,7 +146,7 @@ OpenGLUtils_FrameBuffer::~OpenGLUtils_FrameBuffer()
+ 
+ bool OpenGLUtils_FrameBuffer::init( const GLsizei& xSize, const GLsizei& ySize )
+ {
+-#if defined(VTK_OPENGL2) && ! defined(WIN32)
++#if defined(VTK_OPENGL2) && ! defined(WIN32) && !defined(__APPLE__)
+   int n = 0;
+   std::ostringstream strm;
+   glGetIntegerv(GL_NUM_EXTENSIONS, &n);
+diff --git a/src/Qtx/Qtx.h b/src/Qtx/Qtx.h
+index c68d636..166a032 100644
+--- a/src/Qtx/Qtx.h
++++ b/src/Qtx/Qtx.h
+@@ -288,7 +288,7 @@ public:
+ 
+   static QString     getenv( const QString& envVar );
+ 
+-#ifndef WIN32
++#if !defined(WIN32) && !defined(__APPLE__)
+   static void*       getDisplay();
+   static Qt::HANDLE  getVisual();
+ #endif
+diff --git a/src/SALOME_PY/CMakeLists.txt b/src/SALOME_PY/CMakeLists.txt
+index 6b12cda..9944c0c 100644
+--- a/src/SALOME_PY/CMakeLists.txt
++++ b/src/SALOME_PY/CMakeLists.txt
+@@ -59,7 +59,12 @@ INSTALL(TARGETS SalomePy DESTINATION ${SALOME_INSTALL_LIBS})
+ # TODO: check on windows
+ IF(WIN32)
+   SET_TARGET_PROPERTIES(SalomePy PROPERTIES PREFIX "lib" SUFFIX ".pyd" DEBUG_OUTPUT_NAME SalomePy_d RELEASE_OUTPUT_NAME SalomePy)
+-ENDIF(WIN32)
++ELSEIF(APPLE)
++  SET_TARGET_PROPERTIES(SalomePy PROPERTIES SUFFIX ".so")
++ENDIF()
++
++
++
+ 
+ # TODO: check if PYTHON_ADD_MODULE() macro can be used to build this target
+ 
+diff --git a/src/SUIT/CMakeLists.txt b/src/SUIT/CMakeLists.txt
+index 202714c..0d9c0f1 100644
+--- a/src/SUIT/CMakeLists.txt
++++ b/src/SUIT/CMakeLists.txt
+@@ -34,6 +34,11 @@ ADD_DEFINITIONS(${QT_DEFINITIONS})
+ # libraries to link to
+ SET(_link_LIBRARIES ${PLATFORM_LIBS} ${QT_LIBRARIES} qtx ObjBrowser)
+ 
++IF(APPLE)
++  INCLUDE_DIRECTORIES(${PROJECT_SOURCE_DIR}/src/MacOSTools)
++  LIST(APPEND _link_LIBRARIES MacOSTools)
++ENDIF()
++
+ # --- headers ---
+ 
+ # header files / to be processed by moc
+diff --git a/src/SUIT/SUIT_Desktop.cxx b/src/SUIT/SUIT_Desktop.cxx
+index 8b0d56c..9b78ab9 100644
+--- a/src/SUIT/SUIT_Desktop.cxx
++++ b/src/SUIT/SUIT_Desktop.cxx
+@@ -28,6 +28,10 @@
+ #include <QtxActionMenuMgr.h>
+ #include <QtxActionToolMgr.h>
+ 
++#ifdef __APPLE__
++#include <MacOSTools.h>
++#endif
++
+ #include <QPointer>
+ #include <QCloseEvent>
+ #include <QApplication>
+@@ -59,6 +63,10 @@ SUIT_Desktop::SUIT_Desktop()
+   myMenuMgr = new QtxActionMenuMgr( this );
+   myToolMgr = new QtxActionToolMgr( this );
+   myLogoMgr = new QtxLogoMgr( menuBar() );
++
++#ifdef __APPLE__
++  MacOSTools::installChildWindowsFilter();
++#endif
+ }
+ 
+ /*!
+diff --git a/src/SUIT/SUIT_Session.cxx b/src/SUIT/SUIT_Session.cxx
+index f48f818..04bd654 100644
+--- a/src/SUIT/SUIT_Session.cxx
++++ b/src/SUIT/SUIT_Session.cxx
+@@ -331,6 +331,21 @@ SUIT_Session::AppLib SUIT_Session::loadLibrary( const QString& name, QString& li
+   lib = ::LoadLibrary( str );
+ #else
+   lib = dlopen( (const char*)libFile.toUtf8(), RTLD_LAZY | RTLD_GLOBAL  );
++#ifdef __APPLE__
++  // Bare name: do not depend on DYLD_LIBRARY_PATH (erased by SIP) only,
++  // the application libraries (LightApp, SalomeApp) are in GUI_ROOT_DIR.
++  if ( !lib && !libFile.contains( '/' ) )
++  {
++    QByteArray rootDir = qgetenv( "GUI_ROOT_DIR" );
++    if ( !rootDir.isEmpty() )
++    {
++      QString fullName = QString::fromUtf8( rootDir ) + "/lib/salome/" + libFile;
++      lib = dlopen( (const char*)fullName.toUtf8(), RTLD_LAZY | RTLD_GLOBAL );
++      if ( lib )
++        libName = fullName;
++    }
++  }
++#endif
+ #endif
+   return lib;
+ }
+diff --git a/src/SUITApp/SUITApp.cxx b/src/SUITApp/SUITApp.cxx
+index 4fc34a2..e7315b3 100644
+--- a/src/SUITApp/SUITApp.cxx
++++ b/src/SUITApp/SUITApp.cxx
+@@ -33,6 +33,9 @@
+ #ifdef USE_SALOME_STYLE
+ #include "Style_Salome.h"
+ #endif // USE_SALOME_STYLE
++#ifdef __APPLE__
++#include "Style_MacProxy.h"
++#endif // __APPLE__
+ #include "QtxSplash.h"
+ 
+ #include <QDir>
+@@ -221,6 +224,13 @@ int main( int argc, char* argv[] )
+   // Note: QApplication forces setting locale LC_ALL to system one: setlocale(LC_ALL, "").
+   SUITApp_Application app( argc, argv );
+ 
++#ifdef __APPLE__
++  // Fix the geometry / clickable area of the native macOS widgets
++  Style_MacProxy::install();
++  if (qgetenv( "SALOME_MACOS_NATIVE_MENUBAR" ).isEmpty())
++      QCoreApplication::setAttribute( Qt::AA_DontUseNativeMenuBar );
++#endif // __APPLE__
++
+   // Initialize Python (if necessary)
+   // Note: Python forces setting locale LC_CTYPE to system one: setlocale(LC_CTYPE, "").
+ #ifndef DISABLE_PYCONSOLE
+diff --git a/src/SVTK/SVTK_ViewWindow.cxx b/src/SVTK/SVTK_ViewWindow.cxx
+index 477da71..82a9632 100644
+--- a/src/SVTK/SVTK_ViewWindow.cxx
++++ b/src/SVTK/SVTK_ViewWindow.cxx
+@@ -1031,11 +1031,17 @@ void SVTK_ViewWindow::SetQuadBufferSupport(const bool theEnable)
+ */
+ bool SVTK_ViewWindow::isOpenGlStereoSupport() const
+ {
++#ifdef __APPLE__
++  // No quad-buffered stereo on macOS, and glGetBooleanv() would be called
++  // on whatever context is current (or none: crash).
++  return false;
++#else
+   GLboolean support[1];
+   glGetBooleanv (GL_STEREO, support);
+   if ( support[0] )
+     return true;
+   return false;
++#endif
+ }
+ 
+ /*!
+@@ -1375,6 +1381,11 @@ QImage SVTK_ViewWindow::dumpViewContent()
+   int aHeight = aSize[1];
+ 
+ #ifndef DISABLE_GLVIEWER
++#ifdef __APPLE__
++  // OpenGLUtils_FrameBuffer::init() issues GL calls: the context of this
++  // view must be current (on macOS a GL call without context crashes).
++  aWindow->MakeCurrent();
++#endif
+   OpenGLUtils_FrameBuffer aFrameBuffer;
+   if( aFrameBuffer.init( aWidth, aHeight ) )
+   {
+diff --git a/src/Session/SALOME_Session_Server.cxx b/src/Session/SALOME_Session_Server.cxx
+index 650489b..99aaa13 100644
+--- a/src/Session/SALOME_Session_Server.cxx
++++ b/src/Session/SALOME_Session_Server.cxx
+@@ -49,6 +49,9 @@
+ #ifdef USE_SALOME_STYLE
+ #include "Style_Salome.h"
+ #endif // USE_SALOME_STYLE
++#ifdef __APPLE__
++#include "Style_MacProxy.h"
++#endif // __APPLE__
+ #include "SUIT_Application.h"
+ #include "SUIT_Desktop.h"
+ #include "SUIT_ExceptionHandler.h"
+@@ -519,6 +522,13 @@ int AbstractGUIAppMain(int argc, char **argv)
+   SetArgcArgv(argc,argv);
+   Application app(argc, argv);
+ 
++#ifdef __APPLE__
++  // Fix the geometry / clickable area of the native macOS widgets
++  Style_MacProxy::install();
++  if (qgetenv( "SALOME_MACOS_NATIVE_MENUBAR" ).isEmpty())
++      QCoreApplication::setAttribute( Qt::AA_DontUseNativeMenuBar );
++#endif // __APPLE__
++
+ #ifdef WIN32
+     QSettings settings("HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+                     QSettings::NativeFormat);
+diff --git a/src/Session/Session_Session_i.cxx b/src/Session/Session_Session_i.cxx
+index 28d554e..79b1021 100644
+--- a/src/Session/Session_Session_i.cxx
++++ b/src/Session/Session_Session_i.cxx
+@@ -40,6 +40,10 @@
+ #include "Basics_Utils.hxx"
+ 
+ #include <QMutex>
++#ifdef __APPLE__
++#include <string>
++#include <vector>
++#endif
+ #include <QWaitCondition>
+ 
+ // Open CASCADE Includes
+@@ -259,7 +263,20 @@ bool SALOME_Session_i::restoreVisualState(CORBA::Long theSavePoint)
+   public:
+     TEvent(int savePoint) { _savePoint = savePoint; }
+     virtual void Execute() {
++#ifdef __APPLE__
++      // createEmptyStudy() creates widgets: it must run in the GUI thread
++      // (AppKit aborts when widgets are created from an omniORB thread).
++      SUIT_Application* app = SUIT_Session::session()->activeApplication();
++      if ( !app )
++        return;
++      SUIT_Study* study = app->activeStudy();
++      if ( !study ) {
++        app->createEmptyStudy();
++        study = app->activeStudy();
++      }
++#else
+       SUIT_Study* study = SUIT_Session::session()->activeApplication()->activeStudy();
++#endif
+       if ( study ) {
+         study->restoreState(_savePoint);
+       }
+@@ -267,8 +284,10 @@ bool SALOME_Session_i::restoreVisualState(CORBA::Long theSavePoint)
+   };
+   
+   if(SUIT_Session::session() && SUIT_Session::session()->activeApplication() ) {
++#ifndef __APPLE__
+     SUIT_Study* study = SUIT_Session::session()->activeApplication()->activeStudy();
+     if(!study) SUIT_Session::session()->activeApplication()->createEmptyStudy();      
++#endif
+     ProcessVoidEvent( new TEvent(theSavePoint) );
+     return true;
+   }
+@@ -314,6 +333,50 @@ void SALOME_Session_i::emitMessageOneWay(const char* theMessage)
+ 
+ SALOME::StringSeq* SALOME_Session_i::getSelection()
+ {
++#ifdef __APPLE__
++  // The selection manager is a GUI object: read it in the GUI thread
++  // (SALOME_Event), not in the omniORB thread under _GUIMutex only.
++  class TEvent: public SALOME_Event {
++  public:
++    std::vector<std::string> myEntries;
++    virtual void Execute() {
++      if ( !SUIT_Session::session() )
++        return;
++      LightApp_Application* app = dynamic_cast<LightApp_Application*>( SUIT_Session::session()->activeApplication() );
++      if ( !app )
++        return;
++      LightApp_SelectionMgr* selMgr = dynamic_cast<LightApp_SelectionMgr*>( app->selectionMgr() );
++      if ( !selMgr )
++        return;
++      SALOME_ListIO selected;
++      selMgr->selectedObjects( selected );
++      for ( SALOME_ListIteratorOfListIO it( selected ); it.More(); it.Next() ) {
++        Handle( SALOME_InteractiveObject ) io = it.Value();
++        if ( io->hasEntry() )
++          myEntries.push_back( io->getEntry() );
++      }
++    }
++  };
++
++  // wait for the GUI to be ready, as before
++  _GUIMutex->lock();
++  _GUIMutex->unlock();
++
++  TEvent* anEvent = new TEvent;
++  if ( SALOME_Event::IsSessionThread() )
++    anEvent->Execute();
++  else
++    anEvent->process();
++  std::vector<std::string> entries;
++  entries.swap( anEvent->myEntries );
++  delete anEvent;
++
++  SALOME::StringSeq_var selection = new SALOME::StringSeq;
++  selection->length( (CORBA::ULong)entries.size() );
++  for ( size_t i = 0; i < entries.size(); i++ )
++    selection[(CORBA::ULong)i] = CORBA::string_dup( entries[i].c_str() );
++  return selection._retn();
++#else
+   SALOME::StringSeq_var selection = new SALOME::StringSeq;
+   _GUIMutex->lock();
+   if ( SUIT_Session::session() ) {
+@@ -334,6 +397,7 @@ SALOME::StringSeq* SALOME_Session_i::getSelection()
+   }
+   _GUIMutex->unlock();
+   return selection._retn();
++#endif
+ }
+ 
+ void SALOME_Session_i::deleteContainersinNS()
+diff --git a/src/Style/CMakeLists.txt b/src/Style/CMakeLists.txt
+index 0b1d05b..8c1024b 100644
+--- a/src/Style/CMakeLists.txt
++++ b/src/Style/CMakeLists.txt
+@@ -40,6 +40,9 @@ SET(_moc_HEADERS
+   Style_PrefDlg.h
+   Style_Salome.h
+ )
++IF(APPLE)
++  LIST(APPEND _moc_HEADERS Style_MacProxy.h)
++ENDIF()
+ 
+ # header files / internal
+ # no processing currently: TODO: check for MSVS project
+@@ -85,6 +88,9 @@ SET(_other_SOURCES
+   Style_Salome.cxx
+   Style_Tools.cxx
+ )
++IF(APPLE)
++  LIST(APPEND _other_SOURCES Style_MacProxy.cxx)
++ENDIF()
+ 
+ # sources / to compile
+ SET(SalomeStyle_SOURCES ${_other_SOURCES} ${_moc_SOURCES} ${_rcc_SOURCES})
+diff --git a/src/Style/Style_MacProxy.cxx b/src/Style/Style_MacProxy.cxx
+new file mode 100644
+index 0000000..0a6a7c2
+--- /dev/null
++++ b/src/Style/Style_MacProxy.cxx
+@@ -0,0 +1,154 @@
++// Copyright (C) 2007-2026  CEA, EDF, OPEN CASCADE
++//
++// This library is free software; you can redistribute it and/or
++// modify it under the terms of the GNU Lesser General Public
++// License as published by the Free Software Foundation; either
++// version 2.1 of the License, or (at your option) any later version.
++//
++// This library is distributed in the hope that it will be useful,
++// but WITHOUT ANY WARRANTY; without even the implied warranty of
++// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++// Lesser General Public License for more details.
++//
++// You should have received a copy of the GNU Lesser General Public
++// License along with this library; if not, write to the Free Software
++// Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307 USA
++//
++// See http://www.salome-platform.org/ or email : webmaster.salome@opencascade.com
++//
++
++// File   : Style_MacProxy.cxx
++//
++#include "Style_MacProxy.h"
++
++#include <QApplication>
++#include <QMouseEvent>
++#include <QPushButton>
++#include <QStyleOptionButton>
++
++/*!
++  \class Style_MacProxy
++  \brief Proxy over the native macOS style (QMacStyle).
++
++  QMacStyle draws the bezel of a push button smaller than the widget and
++  declares extra "layout item" margins (SE_*LayoutItem) for the focus ring
++  and the shadow. As a consequence the buttons are shifted by a few pixels
++  in the layouts and react to clicks well outside their visible border.
++
++  This proxy:
++  - returns the widget rectangle for the SE_*LayoutItem sub-elements, so
++    the layouts place the widgets exactly where they are;
++  - filters the mouse presses on push buttons and ignores those located
++    outside the bezel really drawn by QMacStyle;
++  - hides the focus ring of the buttons.
++*/
++
++Style_MacProxy::Style_MacProxy( QStyle* base )
++  : QProxyStyle( base )
++{
++}
++
++Style_MacProxy::~Style_MacProxy()
++{
++}
++
++void Style_MacProxy::install()
++{
++#ifdef __APPLE__
++  if ( !QApplication::instance() || !qgetenv( "SALOME_MACOS_NATIVE_STYLE" ).isEmpty() )
++    return;
++
++  QStyle* current = QApplication::style();
++  if ( !current || qobject_cast<Style_MacProxy*>( current ) )
++    return;
++
++  // apply only over the native style (not over Fusion, -style xxx, etc.)
++  const bool isMacStyle = current->inherits( "QMacStyle" ) ||
++    current->objectName().compare( "macintosh", Qt::CaseInsensitive ) == 0;
++  if ( !isMacStyle )
++    return;
++
++  // QProxyStyle re-parents the base style to itself: QApplication::setStyle()
++  // will therefore not delete it.
++  QApplication::setStyle( new Style_MacProxy( current ) );
++#endif
++}
++
++QRect Style_MacProxy::subElementRect( SubElement se, const QStyleOption* opt,
++                                      const QWidget* w ) const
++{
++  switch ( se ) {
++  case SE_PushButtonLayoutItem:
++  case SE_ToolButtonLayoutItem:
++  case SE_CheckBoxLayoutItem:
++  case SE_RadioButtonLayoutItem:
++  case SE_ComboBoxLayoutItem:
++  case SE_SpinBoxLayoutItem:
++    if ( opt )
++      return opt->rect;
++    break;
++  default:
++    break;
++  }
++  return QProxyStyle::subElementRect( se, opt, w );
++}
++
++void Style_MacProxy::polish( QWidget* w )
++{
++  QProxyStyle::polish( w );
++  if ( qobject_cast<QAbstractButton*>( w ) )
++    w->setAttribute( Qt::WA_MacShowFocusRect, false );
++  if ( qobject_cast<QPushButton*>( w ) )
++    w->installEventFilter( this );
++}
++
++void Style_MacProxy::unpolish( QWidget* w )
++{
++  if ( qobject_cast<QPushButton*>( w ) )
++    w->removeEventFilter( this );
++  QProxyStyle::unpolish( w );
++}
++
++/*!
++  \brief Rectangle of the bezel really drawn by the base (native) style,
++  in widget coordinates. An empty rectangle means "no restriction".
++*/
++QRect Style_MacProxy::visibleRect( const QWidget* w ) const
++{
++  const QPushButton* btn = qobject_cast<const QPushButton*>( w );
++  if ( !btn || btn->isFlat() )
++    return QRect();
++
++  QStyleOptionButton opt;
++  opt.initFrom( btn );
++  opt.text     = btn->text();
++  opt.icon     = btn->icon();
++  opt.iconSize = btn->iconSize();
++  opt.features = QStyleOptionButton::None;
++  if ( btn->isDefault() || btn->autoDefault() )
++    opt.features |= QStyleOptionButton::AutoDefaultButton;
++  if ( btn->isDefault() )
++    opt.features |= QStyleOptionButton::DefaultButton;
++  if ( btn->menu() )
++    opt.features |= QStyleOptionButton::HasMenu;
++
++  // ask the native style, not the proxy (which returns the full rect)
++  QRect r = baseStyle()->subElementRect( SE_PushButtonLayoutItem, &opt, btn );
++  if ( !r.isValid() || r == opt.rect )
++    return QRect();
++  return r & opt.rect;
++}
++
++bool Style_MacProxy::eventFilter( QObject* o, QEvent* e )
++{
++  if ( e->type() == QEvent::MouseButtonPress || e->type() == QEvent::MouseButtonDblClick ) {
++    QWidget* w = qobject_cast<QWidget*>( o );
++    QMouseEvent* me = static_cast<QMouseEvent*>( e );
++    const QRect r = visibleRect( w );
++    if ( r.isValid() && !r.contains( me->pos() ) ) {
++      me->ignore();
++      return true; // click outside the visible bezel: swallow it
++    }
++  }
++  return QProxyStyle::eventFilter( o, e );
++}
+diff --git a/src/Style/Style_MacProxy.h b/src/Style/Style_MacProxy.h
+new file mode 100644
+index 0000000..ee8928d
+--- /dev/null
++++ b/src/Style/Style_MacProxy.h
+@@ -0,0 +1,57 @@
++// Copyright (C) 2007-2026  CEA, EDF, OPEN CASCADE
++//
++// This library is free software; you can redistribute it and/or
++// modify it under the terms of the GNU Lesser General Public
++// License as published by the Free Software Foundation; either
++// version 2.1 of the License, or (at your option) any later version.
++//
++// This library is distributed in the hope that it will be useful,
++// but WITHOUT ANY WARRANTY; without even the implied warranty of
++// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++// Lesser General Public License for more details.
++//
++// You should have received a copy of the GNU Lesser General Public
++// License along with this library; if not, write to the Free Software
++// Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307 USA
++//
++// See http://www.salome-platform.org/ or email : webmaster.salome@opencascade.com
++//
++
++// File   : Style_MacProxy.h
++// Purpose: macOS only - proxy over the native QMacStyle that removes the
++//          "phantom" layout margins of buttons and restricts the clickable
++//          area of push buttons to their visible bezel.
++//
++#ifndef STYLE_MACPROXY_H
++#define STYLE_MACPROXY_H
++
++#include "Style.h"
++
++#include <QProxyStyle>
++
++class STYLE_SALOME_EXPORT Style_MacProxy : public QProxyStyle
++{
++  Q_OBJECT
++
++public:
++  explicit Style_MacProxy( QStyle* base );
++  virtual ~Style_MacProxy();
++
++  // Install the proxy over the current application style if it is the
++  // native macOS style. Does nothing on other platforms, if the style was
++  // overridden (-style, QT_STYLE_OVERRIDE) or if the environment variable
++  // SALOME_MACOS_NATIVE_STYLE is set to a non-empty value.
++  static void   install();
++
++  virtual QRect subElementRect( SubElement, const QStyleOption*, const QWidget* = 0 ) const;
++  virtual void  polish( QWidget* );
++  virtual void  unpolish( QWidget* );
++
++protected:
++  virtual bool  eventFilter( QObject*, QEvent* );
++
++private:
++  QRect         visibleRect( const QWidget* ) const;
++};
++
++#endif // STYLE_MACPROXY_H
+diff --git a/src/VTKViewer/VTKViewer_OpenGLHelper.cxx b/src/VTKViewer/VTKViewer_OpenGLHelper.cxx
+index 793be20..57ecd80 100644
+--- a/src/VTKViewer/VTKViewer_OpenGLHelper.cxx
++++ b/src/VTKViewer/VTKViewer_OpenGLHelper.cxx
+@@ -24,21 +24,44 @@
+ #include "VTKViewer_OpenGLHelper.h"
+ #include <Basics_Utils.hxx>
+ 
+-#ifndef WIN32
+-# ifndef GLX_GLXEXT_LEGACY
+-#  define GLX_GLXEXT_LEGACY
+-# endif
+-# include <GL/glx.h>
++#if defined(WIN32)
++# include <wingdi.h>
++#elif defined(__APPLE__)
+ # include <dlfcn.h>
+ #else
+-# include <wingdi.h>
+-#endif
++ # ifndef GLX_GLXEXT_LEGACY
++ #  define GLX_GLXEXT_LEGACY
++ # endif
++ # include <GL/glx.h>
++ # include <dlfcn.h>
++ #endif
++
++#ifdef __APPLE__
++# include <cstdlib>
++# include <cstring>
++# include <string>
+ 
+-#ifndef WIN32
+-#define GL_GetProcAddress( x )   glXGetProcAddressARB( (const GLubyte*)x )
+-#else
++#endif
++#if defined(WIN32)
+ #define GL_GetProcAddress( x )   wglGetProcAddress( (const LPCSTR)x )
+-#endif 
++#elif defined(__APPLE__)
++namespace
++{
++  // Look the entry points up in the system OpenGL framework only: a flat
++  // lookup (RTLD_DEFAULT) may return the functions of another libGL
++  // (XQuartz, Mesa) loaded in the process, unusable on a CGL context.
++  void* GUI_AppleGetProcAddress( const char* theName )
++  {
++    static void* aLib = dlopen( "/System/Library/Frameworks/OpenGL.framework/OpenGL",
++                                RTLD_LAZY | RTLD_LOCAL );
++    return aLib ? dlsym( aLib, theName ) : NULL;
++  }
++}
++#define GL_GetProcAddress( x )   GUI_AppleGetProcAddress( x )
++#else
++ #define GL_GetProcAddress( x )   glXGetProcAddressARB( (const GLubyte*)x )
++#endif
++
+ 
+ // ============================================================================
+ // function : VTKViewer_OpenGLHelper
+@@ -63,6 +86,9 @@ VTKViewer_OpenGLHelper::VTKViewer_OpenGLHelper()
+ #ifdef VTK_OPENGL2
+   vglDetachObjectARB             (NULL),
+   vglDeleteObjectARB             (NULL),
++#ifdef __APPLE__
++  vglDeleteProgram               (NULL),
++#endif
+   vglValidateProgramARB          (NULL),
+   vglGetShaderivARB              (NULL),
+   vglGetProgramivARB             (NULL),
+@@ -98,47 +124,95 @@ void VTKViewer_OpenGLHelper::Init()
+   if (mIsInitialized)
+     return;
+ 
++  // macOS core profile: the GL_ARB_shader_objects entry points are not
++  // available, the OpenGL 2.0 core ones are used instead
++#ifdef __APPLE__
++  vglShaderSourceARB = (PFNGLSHADERSOURCEARBPROC)GL_GetProcAddress( "glShaderSource" );
++#else
+   vglShaderSourceARB = (PFNGLSHADERSOURCEARBPROC)GL_GetProcAddress( "glShaderSourceARB" );
++#endif
+   if( !vglShaderSourceARB )
+     return;
+ 
++#ifdef __APPLE__
++  vglCreateShaderObjectARB = (PFNGLCREATESHADEROBJECTARBPROC)GL_GetProcAddress( "glCreateShader" );
++#else
+   vglCreateShaderObjectARB = (PFNGLCREATESHADEROBJECTARBPROC)GL_GetProcAddress( "glCreateShaderObjectARB" );
++#endif
+   if( !vglCreateShaderObjectARB )
+     return;
+ 
++#ifdef __APPLE__
++  vglCompileShaderARB = (PFNGLCOMPILESHADERARBPROC)GL_GetProcAddress( "glCompileShader" );
++#else
+   vglCompileShaderARB = (PFNGLCOMPILESHADERARBPROC)GL_GetProcAddress( "glCompileShaderARB" );
++#endif
+   if( !vglCompileShaderARB )
+     return;
+ 
++#ifdef __APPLE__
++  vglCreateProgramObjectARB = (PFNGLCREATEPROGRAMOBJECTARBPROC)GL_GetProcAddress( "glCreateProgram" );
++#else
+   vglCreateProgramObjectARB = (PFNGLCREATEPROGRAMOBJECTARBPROC)GL_GetProcAddress( "glCreateProgramObjectARB" );
++#endif
+   if( !vglCreateProgramObjectARB )
+     return;
+ 
++#ifdef __APPLE__
++  vglAttachObjectARB = (PFNGLATTACHOBJECTARBPROC)GL_GetProcAddress( "glAttachShader" );
++#else
+   vglAttachObjectARB = (PFNGLATTACHOBJECTARBPROC)GL_GetProcAddress( "glAttachObjectARB" );
++#endif
+   if( !vglAttachObjectARB )
+     return;
+ 
++#ifdef __APPLE__
++  vglLinkProgramARB = (PFNGLLINKPROGRAMARBPROC)GL_GetProcAddress( "glLinkProgram" );
++#else
+   vglLinkProgramARB = (PFNGLLINKPROGRAMARBPROC)GL_GetProcAddress( "glLinkProgramARB" );
++#endif
+   if( !vglLinkProgramARB )
+     return;
+ 
++#ifdef __APPLE__
++  vglUseProgramObjectARB = (PFNGLUSEPROGRAMOBJECTARBPROC)GL_GetProcAddress( "glUseProgram" );
++#else
+   vglUseProgramObjectARB = (PFNGLUSEPROGRAMOBJECTARBPROC)GL_GetProcAddress( "glUseProgramObjectARB" );
++#endif
+   if( !vglUseProgramObjectARB )
+     return;
+ 
++#ifdef __APPLE__
++  // macOS core profile: GL_ARB_vertex_buffer_object is not exposed, the
++  // OpenGL 1.5 core entry points are used instead
++  vglGenBuffersARB = (PFNGLGENBUFFERSARBPROC)GL_GetProcAddress( "glGenBuffers" );
++#else
+   vglGenBuffersARB = (PFNGLGENBUFFERSARBPROC)GL_GetProcAddress( "glGenBuffersARB" );
++#endif
+   if( !vglGenBuffersARB )
+     return;
+ 
++#ifdef __APPLE__
++  vglBindBufferARB = (PFNGLBINDBUFFERARBPROC)GL_GetProcAddress( "glBindBuffer" );
++#else
+   vglBindBufferARB = (PFNGLBINDBUFFERARBPROC)GL_GetProcAddress( "glBindBufferARB" );
++#endif
+   if( !vglBindBufferARB )
+     return;
+ 
++#ifdef __APPLE__
++  vglBufferDataARB = (PFNGLBUFFERDATAARBPROC)GL_GetProcAddress( "glBufferData" );
++#else
+   vglBufferDataARB = (PFNGLBUFFERDATAARBPROC)GL_GetProcAddress( "glBufferDataARB" );
++#endif
+   if( !vglBufferDataARB )
+     return;
+ 
++#ifdef __APPLE__
++  vglDeleteBuffersARB = (PFNGLDELETEBUFFERSARBPROC)GL_GetProcAddress( "glDeleteBuffers" );
++#else
+   vglDeleteBuffersARB = (PFNGLDELETEBUFFERSARBPROC)GL_GetProcAddress( "glDeleteBuffersARB" );
++#endif
+   if( !vglDeleteBuffersARB )
+     return;
+ 
+@@ -159,33 +233,56 @@ void VTKViewer_OpenGLHelper::Init()
+     return;
+ 
+ #ifdef VTK_OPENGL2
++#ifdef __APPLE__
++  vglDetachObjectARB = (PFNGLDETACHOBJECTARBPROC)GL_GetProcAddress( "glDetachShader" );
++#else
+   vglDetachObjectARB = (PFNGLDETACHOBJECTARBPROC)GL_GetProcAddress( "glDetachObjectARB" );
++#endif
+   if( !vglDetachObjectARB )
+     return;
+ 
++#ifdef __APPLE__
++  vglDeleteObjectARB = (PFNGLDELETEOBJECTARBPROC)GL_GetProcAddress( "glDeleteShader" );
++#else
+   vglDeleteObjectARB = (PFNGLDELETEOBJECTARBPROC)GL_GetProcAddress( "glDeleteObjectARB" );
++#endif
+   if( !vglDeleteObjectARB )
+     return;
+ 
++#ifdef __APPLE__
++  // glDeleteShader() does not delete program objects (glDeleteObjectARB does)
++  vglDeleteProgram = (PFNGLDELETEOBJECTARBPROC)GL_GetProcAddress( "glDeleteProgram" );
++  if( !vglDeleteProgram )
++    return;
++
++#endif
++#ifdef __APPLE__
++  vglValidateProgramARB = (PFNGLVALIDATEPROGRAMARBPROC)GL_GetProcAddress( "glValidateProgram" );
++#else
+   vglValidateProgramARB = (PFNGLVALIDATEPROGRAMARBPROC)GL_GetProcAddress( "glValidateProgramARB" );
++#endif
+   if ( !vglValidateProgramARB )
+     return;
+ 
++#ifdef __APPLE__
++  vglGetUniformLocationARB = (PFNGLGETUNIFORMLOCATIONARBPROC)GL_GetProcAddress( "glGetUniformLocation" );
++#else
+   vglGetUniformLocationARB = (PFNGLGETUNIFORMLOCATIONARBPROC)GL_GetProcAddress( "glGetUniformLocationARB" );
++#endif
+   if( !vglGetUniformLocationARB )
+     return;
+-                       
++
+   vglGetShaderivARB = (PFNGLGETSHADERIVARBPROC)GL_GetProcAddress( "glGetShaderiv" );
+   if( !vglGetShaderivARB )
+     return;
+ 
+   vglActiveTextureARB = (PFNGLACTIVETEXTUREARBPROC)GL_GetProcAddress( "glActiveTexture" );
+   if (!vglActiveTextureARB)
+-	  return;
++    return;
+ 
+   vglGetStringiARB = (PFNGLGETSTRINGIPROC)GL_GetProcAddress("glGetStringi");
+   if (!vglGetStringiARB)
+-	  return;
++    return;
+ 
+   vglGetProgramivARB = (PFNGLGETPROGRAMIVARBPROC)GL_GetProcAddress( "glGetProgramiv" );
+   if( !vglGetProgramivARB )
+@@ -243,6 +340,37 @@ namespace GUI_OPENGL
+ 		}
+ 		fclose( file );
+ 	  }
++#ifdef __APPLE__
++	  else
++	  {
++		std::cerr << "Can't read shader file " << fileName << std::endl;
++	  }
++
++	  // macOS only provides a 3.2+ core profile, where GLSL versions lower
++	  // than 1.40 are rejected ("#version 130" in Background.fs.glsl,
++	  // Point.vs.glsl and Point.fs.glsl). The shaders already use in/out and
++	  // texture() when __VERSION__ >= 130, so they are compiled as 3.30 core.
++	  if( content )
++	  {
++		const char* aStart = content;
++		while( *aStart == ' ' || *aStart == '\t' || *aStart == '\r' || *aStart == '\n' )
++		  ++aStart;
++		if( strncmp( aStart, "#version", 8 ) == 0 )
++		{
++		  const char* anEnd = strchr( aStart, '\n' );
++		  std::string aVersionLine( aStart, anEnd ? anEnd - aStart : strlen( aStart ) );
++		  int aVersion = atoi( aVersionLine.c_str() + 8 );
++		  if( aVersion < 330 )
++		  {
++			std::string aNewContent = std::string( "#version 330 core" ) + ( anEnd ? anEnd : "\n" );
++			char* aNewBuffer = ( char* )malloc( aNewContent.size() + 1 );
++			memcpy( aNewBuffer, aNewContent.c_str(), aNewContent.size() + 1 );
++			free( content );
++			content = aNewBuffer;
++		  }
++		}
++	  }
++#endif
+ 
+ 	  return content;
+ 	}
+@@ -251,11 +379,143 @@ namespace GUI_OPENGL
+ // function : CreateShaderProgram
+ // purpose  :
+ // ============================================================================
++#ifdef __APPLE__
++bool VTKViewer_OpenGLHelper::CreateShaderProgram (const std::string&  theFilePath,
++                                                  VTKViewer_GLhandle& theProgram,
++                                                  VTKViewer_GLhandle& theVertexShader,
++                                                  VTKViewer_GLhandle& theFragmentShader) const
++#else
+ bool VTKViewer_OpenGLHelper::CreateShaderProgram (const std::string& theFilePath,
+                                                   GLhandleARB&       theProgram,
+                                                   GLhandleARB&       theVertexShader,
+                                                   GLhandleARB&       theFragmentShader) const
++#endif
+ {
++#ifdef __APPLE__
++#ifdef VTK_OPENGL2
++  theProgram = theVertexShader = theFragmentShader = 0;
++
++  // Create program.
++  theProgram = vglCreateProgramObjectARB();
++  if (theProgram == 0)
++  {
++    std::cerr << "Can't create opengl program." << std::endl;
++    return false;
++  }
++
++  std::string fileName;
++  char*       shaderContent;
++  GLint       linked = GL_FALSE, compileStatus = GL_FALSE, validateStatus = GL_FALSE;
++  GLsizei     size = 0;
++  GLcharARB   info[1024];
++  bool        isOk = true;
++
++  // Create vertex shader.
++  fileName = theFilePath + ".vs.glsl";
++
++  shaderContent = GUI_OPENGL::readFromFile (fileName);
++  if (!shaderContent)
++  {
++    std::cerr << "Can't compile vertex shader: no source." << std::endl;
++    isOk = false;
++  }
++  else
++  {
++    theVertexShader = vglCreateShaderObjectARB (GL_VERTEX_SHADER_ARB);
++    vglShaderSourceARB (theVertexShader, 1, (const GLcharARB**)&shaderContent, NULL);
++    vglCompileShaderARB (theVertexShader);
++
++    free( shaderContent );
++
++    vglGetShaderivARB (theVertexShader, GL_COMPILE_STATUS, &compileStatus);
++    if (compileStatus != GL_TRUE)
++    {
++      info[0] = '\0';
++      vglGetShaderInfoLogARB (theVertexShader, sizeof(info), &size, info);
++      std::cerr << "Can't compile vertex shader " << fileName << std::endl;
++      std::cerr << info << std::endl;
++      isOk = false;
++    }
++  }
++
++  // Create fragment shader.
++  if (isOk)
++  {
++    fileName = theFilePath + ".fs.glsl";
++
++    shaderContent = GUI_OPENGL::readFromFile (fileName);
++    if (!shaderContent)
++    {
++      std::cerr << "Can't compile fragment shader: no source." << std::endl;
++      isOk = false;
++    }
++    else
++    {
++      theFragmentShader = vglCreateShaderObjectARB (GL_FRAGMENT_SHADER_ARB);
++      vglShaderSourceARB (theFragmentShader, 1, (const GLcharARB**)&shaderContent, NULL);
++      vglCompileShaderARB (theFragmentShader);
++
++      free (shaderContent);
++
++      vglGetShaderivARB (theFragmentShader, GL_COMPILE_STATUS, &compileStatus);
++      if (compileStatus != GL_TRUE)
++      {
++        info[0] = '\0';
++        vglGetShaderInfoLogARB (theFragmentShader, sizeof(info), &size, info);
++        std::cerr << "Can't compile fragment shader " << fileName << std::endl;
++        std::cerr << info << std::endl;
++        isOk = false;
++      }
++    }
++  }
++
++  // Attach shaders.
++  if (isOk)
++  {
++    vglAttachObjectARB (theProgram, theVertexShader);
++    vglAttachObjectARB (theProgram, theFragmentShader);
++    vglLinkProgramARB  (theProgram);
++
++    vglGetProgramivARB (theProgram, GL_LINK_STATUS, &linked);
++    if (!linked)
++    {
++      std::cerr << "Can't link program." << std::endl;
++      isOk = false;
++    }
++  }
++
++  if (isOk)
++  {
++    vglValidateProgramARB (theProgram);
++    vglGetProgramivARB (theProgram, GL_VALIDATE_STATUS, &validateStatus);
++
++    if (validateStatus != GL_TRUE)
++    {
++#ifdef __APPLE__
++      // In a core profile the validation fails as long as no vertex array
++      // object is bound, which is the case here: not an error.
++      std::cerr << "Warning: shader program is not validated (no VAO bound)." << std::endl;
++#else
++      std::cerr << "Shader program is not validate." << std::endl;
++      isOk = false;
++#endif
++    }
++  }
++
++  if (!isOk)
++  {
++    // Do not leave a half-built program behind: the callers test the
++    // handle against 0 and would use it at every following rendering.
++    DestroyShaderProgram (theProgram, theVertexShader, theFragmentShader);
++    theProgram = theVertexShader = theFragmentShader = 0;
++    return false;
++  }
++
++  return true;
++#else
++  return false;
++#endif
++#else
+ #ifdef VTK_OPENGL2
+   // Create program.
+   theProgram = vglCreateProgramObjectARB();
+@@ -341,16 +601,49 @@ bool VTKViewer_OpenGLHelper::CreateShaderProgram (const std::string& theFilePath
+ #else
+   return false;
+ #endif
++#endif
+ }
+ 
+ // ============================================================================
+ // function : DestroyShaderProgram
+ // purpose  :
+ // ============================================================================
++#ifdef __APPLE__
++void VTKViewer_OpenGLHelper::DestroyShaderProgram (VTKViewer_GLhandle theProgram,
++                                                   VTKViewer_GLhandle theVertexShader,
++                                                   VTKViewer_GLhandle theFragmentShader) const
++#else
+ void VTKViewer_OpenGLHelper::DestroyShaderProgram (GLhandleARB theProgram,
+                                                    GLhandleARB theVertexShader,
+                                                    GLhandleARB theFragmentShader) const
++#endif
+ {
++#ifdef __APPLE__
++#ifdef VTK_OPENGL2
++  // Nothing was created (or the entry points are missing): no GL call, the
++  // destructors of the mappers/renderers may run without any GL context.
++  if (!mIsInitialized)
++    return;
++
++  if (theProgram != 0)
++  {
++    if (theVertexShader != 0)
++      vglDetachObjectARB (theProgram, theVertexShader);
++    if (theFragmentShader != 0)
++      vglDetachObjectARB (theProgram, theFragmentShader);
++  }
++
++  if (theVertexShader != 0)
++    vglDeleteObjectARB (theVertexShader);
++  if (theFragmentShader != 0)
++    vglDeleteObjectARB (theFragmentShader);
++
++#ifdef __APPLE__
++  if (theProgram != 0)
++    vglDeleteProgram (theProgram);
++#endif
++#endif
++#else
+ #ifdef VTK_OPENGL2
+   vglDetachObjectARB (theProgram, theVertexShader);
+   vglDetachObjectARB (theProgram, theFragmentShader);
+@@ -358,6 +651,7 @@ void VTKViewer_OpenGLHelper::DestroyShaderProgram (GLhandleARB theProgram,
+   vglDeleteObjectARB (theVertexShader);
+   vglDeleteObjectARB (theFragmentShader);
+ #endif
++#endif
+ }
+ 
+ // ============================================================================
+diff --git a/src/VTKViewer/VTKViewer_OpenGLHelper.h b/src/VTKViewer/VTKViewer_OpenGLHelper.h
+index c6357f7..f01bace 100644
+--- a/src/VTKViewer/VTKViewer_OpenGLHelper.h
++++ b/src/VTKViewer/VTKViewer_OpenGLHelper.h
+@@ -28,12 +28,19 @@
+ #include <windows.h>
+ #endif
+ 
++#ifdef __APPLE__
++#include <OpenGL/gl.h>
++#else
+ #include <GL/gl.h>
++#endif
+ 
+-
++#ifdef __APPLE__
++typedef GLuint VTKViewer_GLhandle;
++#else
+ #ifndef GL_ARB_shader_objects
+ typedef GLuint GLhandleARB;
+ #endif
++#endif
+ 
+ #ifndef APIENTRY
+ #define APIENTRY
+@@ -113,6 +120,16 @@ public:
+   bool IsInitialized() const { return mIsInitialized; }
+ 
+ public:
++#ifdef __APPLE__
++  bool CreateShaderProgram (const std::string&  theFilePath,
++                            VTKViewer_GLhandle& theProgram,
++                            VTKViewer_GLhandle& theVertexShader,
++                            VTKViewer_GLhandle& theFragmentShader) const;
++
++  void DestroyShaderProgram (VTKViewer_GLhandle theProgram,
++                             VTKViewer_GLhandle theVertexShader,
++                             VTKViewer_GLhandle theFragmentShader) const;
++#else
+   bool CreateShaderProgram (const std::string& theFilePath,
+                             GLhandleARB&       theProgram,
+                             GLhandleARB&       theVertexShader,
+@@ -121,34 +138,57 @@ public:
+   void DestroyShaderProgram (GLhandleARB theProgram,
+                              GLhandleARB theVertexShader,
+                              GLhandleARB theFragmentShader) const;
++#endif
++
+ #ifdef VTK_OPENGL2
+   void SetUniformMatrix (const GLint         theLocation,
+                          const vtkMatrix4x4* theMatrix) const;
+ #endif  
+ 
+ protected:
++#ifdef __APPLE__
++  typedef void        (APIENTRYP PFNGLSHADERSOURCEARBPROC)             (VTKViewer_GLhandle shaderObj, GLsizei count, const GLcharARB* *string, const GLint *length);
++  typedef VTKViewer_GLhandle (APIENTRYP PFNGLCREATESHADEROBJECTARBPROC)       (GLenum shaderType);
++#else
+   typedef void        (APIENTRYP PFNGLSHADERSOURCEARBPROC)             (GLhandleARB shaderObj, GLsizei count, const GLcharARB* *string, const GLint *length);
+   typedef GLhandleARB (APIENTRYP PFNGLCREATESHADEROBJECTARBPROC)       (GLenum shaderType);
++#endif
+   typedef void        (APIENTRYP PFNGLBINDBUFFERARBPROC)               (GLenum target, GLuint buffer);
+   typedef void        (APIENTRYP PFNGLDELETEBUFFERSARBPROC)            (GLsizei n, const GLuint *buffers);
+   typedef void        (APIENTRYP PFNGLGENBUFFERSARBPROC)               (GLsizei n, GLuint *buffers);
+   typedef void        (APIENTRYP PFNGLBUFFERDATAARBPROC)               (GLenum target, GLsizeiptrARB size, const GLvoid *data, GLenum usage);
++#ifdef __APPLE__
++  typedef void        (APIENTRYP PFNGLCOMPILESHADERARBPROC)            (VTKViewer_GLhandle shaderObj);
++  typedef VTKViewer_GLhandle (APIENTRYP PFNGLCREATEPROGRAMOBJECTARBPROC)      (void);
++  typedef void        (APIENTRYP PFNGLATTACHOBJECTARBPROC)             (VTKViewer_GLhandle containerObj, VTKViewer_GLhandle obj);
++  typedef void        (APIENTRYP PFNGLLINKPROGRAMARBPROC)              (VTKViewer_GLhandle programObj);
++  typedef void        (APIENTRYP PFNGLUSEPROGRAMOBJECTARBPROC)         (VTKViewer_GLhandle programObj);
++  typedef GLint       (APIENTRYP PFNGLGETATTRIBLOCATIONARBPROC)        (VTKViewer_GLhandle programObj, const GLcharARB *name);
++#else
+   typedef void        (APIENTRYP PFNGLCOMPILESHADERARBPROC)            (GLhandleARB shaderObj);
+   typedef GLhandleARB (APIENTRYP PFNGLCREATEPROGRAMOBJECTARBPROC)      (void);
+   typedef void        (APIENTRYP PFNGLATTACHOBJECTARBPROC)             (GLhandleARB containerObj, GLhandleARB obj);
+   typedef void        (APIENTRYP PFNGLLINKPROGRAMARBPROC)              (GLhandleARB programObj);
+   typedef void        (APIENTRYP PFNGLUSEPROGRAMOBJECTARBPROC)         (GLhandleARB programObj);
+   typedef GLint       (APIENTRYP PFNGLGETATTRIBLOCATIONARBPROC)        (GLhandleARB programObj, const GLcharARB *name);
++#endif
+   typedef void        (APIENTRYP PFNGLVERTEXATTRIBPOINTERARBPROC)      (GLuint index, GLint size, GLenum type, GLboolean normalized, GLsizei stride, const GLvoid *pointer);
+   typedef void        (APIENTRYP PFNGLENABLEVERTEXATTRIBARRAYARBPROC)  (GLuint index);
+   typedef void        (APIENTRYP PFNGLDISABLEVERTEXATTRIBARRAYARBPROC) (GLuint index);
+ 
+ #ifdef VTK_OPENGL2
+   typedef void        (APIENTRYP PFNGLACTIVETEXTUREARBPROC)            (GLenum texture);
++#ifdef __APPLE__
++  typedef void        (APIENTRYP PFNGLDETACHOBJECTARBPROC)             (VTKViewer_GLhandle containerObj, VTKViewer_GLhandle obj);
++  typedef void        (APIENTRYP PFNGLDELETEOBJECTARBPROC)             (VTKViewer_GLhandle obj);
++  typedef void        (APIENTRYP PFNGLVALIDATEPROGRAMARBPROC)          (VTKViewer_GLhandle program);
++  typedef GLint       (APIENTRYP PFNGLGETUNIFORMLOCATIONARBPROC)       (VTKViewer_GLhandle program, const GLcharARB *name );
++#else
+   typedef void        (APIENTRYP PFNGLDETACHOBJECTARBPROC)             (GLhandleARB containerObj, GLhandleARB obj);
+   typedef void        (APIENTRYP PFNGLDELETEOBJECTARBPROC)             (GLhandleARB obj);
+   typedef void        (APIENTRYP PFNGLVALIDATEPROGRAMARBPROC)          (GLhandleARB program);
+   typedef GLint       (APIENTRYP PFNGLGETUNIFORMLOCATIONARBPROC)       (GLhandleARB program, const GLcharARB *name );
++#endif
+   typedef void        (APIENTRYP PFNGLGETSHADERIVARBPROC)              (GLuint shader, GLenum pname, GLint *params);
+   typedef void        (APIENTRYP PFNGLGETPROGRAMIVARBPROC)             (GLenum target, GLenum pname, GLint *params);
+   typedef void        (APIENTRYP PFNGLGETSHADERINFOLOGARBPROC)         (GLuint shader, GLsizei maxLength, GLsizei *length, GLcharARB *infoLog);
+@@ -180,6 +220,9 @@ public:
+ #ifdef VTK_OPENGL2
+   PFNGLDETACHOBJECTARBPROC             vglDetachObjectARB;
+   PFNGLDELETEOBJECTARBPROC             vglDeleteObjectARB;
++#ifdef __APPLE__
++  PFNGLDELETEOBJECTARBPROC             vglDeleteProgram;
++#endif
+   PFNGLVALIDATEPROGRAMARBPROC          vglValidateProgramARB;
+   PFNGLGETSHADERIVARBPROC              vglGetShaderivARB;
+   PFNGLGETPROGRAMIVARBPROC             vglGetProgramivARB;
+diff --git a/src/VTKViewer/VTKViewer_OpenGLRenderer.cxx b/src/VTKViewer/VTKViewer_OpenGLRenderer.cxx
+index 98589fc..3baa6ae 100644
+--- a/src/VTKViewer/VTKViewer_OpenGLRenderer.cxx
++++ b/src/VTKViewer/VTKViewer_OpenGLRenderer.cxx
+@@ -53,6 +53,9 @@ VTKViewer_OpenGLRenderer::VTKViewer_OpenGLRenderer()
+   this->BackgroundVertexShader   = 0;
+   this->BackgroundFragmentShader = 0;
+   this->VertexArrayObject        = 0;
++#ifdef __APPLE__
++  this->BackgroundShaderFailed   = false;
++#endif
+ 
+   this->OpenGLHelper.Init();
+ #endif
+@@ -160,6 +163,44 @@ void VTKViewer_OpenGLRenderer::Clear(void)
+ #ifdef VTK_OPENGL2
+   if (this->OpenGLHelper.IsInitialized())
+   {
++#ifdef __APPLE__
++    if (this->BackgroundProgram == 0 && !this->BackgroundShaderFailed)
++    {
++#if defined(WIN32) && defined(UNICODE)
++      const wchar_t* aGuiRootDir = _wgetenv(L"GUI_ROOT_DIR");
++      std::string filePath = aGuiRootDir ?
++        Kernel_Utils::utf8_encode_s( std::wstring( aGuiRootDir ) + L"/share/salome/resources/gui/Background" ) : std::string();
++#else
++      const char* aGuiRootDir = getenv("GUI_ROOT_DIR");
++      std::string filePath = aGuiRootDir ?
++        std::string(aGuiRootDir) + "/share/salome/resources/gui/Background" : std::string();
++#endif
++
++      // On failure the handles are reset to 0 by CreateShaderProgram(): the
++      // background is then drawn with glClear() only (no gradient/texture),
++      // instead of returning before glClear() and using an invalid program.
++      if (filePath.empty() ||
++          !this->OpenGLHelper.CreateShaderProgram (filePath,
++                                                   this->BackgroundProgram,
++                                                   this->BackgroundVertexShader,
++                                                   this->BackgroundFragmentShader))
++      {
++        if (filePath.empty())
++          vtkErrorMacro(<< "GUI_ROOT_DIR is not set: background shaders not found");
++        this->BackgroundShaderFailed = true;
++      }
++      else
++      {
++        // Get uniform locations.
++        this->OpenGLHelper.vglUseProgramObjectARB (this->BackgroundProgram);
++
++        this->myLocations.UseTexture        = this->OpenGLHelper.vglGetUniformLocationARB (this->BackgroundProgram, "uUseTexture");
++        this->myLocations.BackgroundTexture = this->OpenGLHelper.vglGetUniformLocationARB (this->BackgroundProgram, "uBackgroundTexture");
++
++        this->OpenGLHelper.vglUseProgramObjectARB (0);
++      }
++    }
++#else
+     if (this->BackgroundProgram == 0)
+     {
+ #if defined(WIN32) && defined(UNICODE)
+@@ -184,6 +225,7 @@ void VTKViewer_OpenGLRenderer::Clear(void)
+ 
+       this->OpenGLHelper.vglUseProgramObjectARB (0);
+     }
++#endif
+   }
+ #endif
+ 
+@@ -213,6 +255,15 @@ void VTKViewer_OpenGLRenderer::Clear(void)
+   {
+     double aTileViewport[4];
+     this->GetRenderWindow()->GetTileViewport( aTileViewport );
++#ifdef __APPLE__
++    // Core profile: no attribute/matrix stacks, no fixed-function states.
++    // The OpenGL2 path below draws in normalized device coordinates with its
++    // own shader, so only the depth test and the blending are switched off.
++    const GLboolean wasDepthTest = glIsEnabled( GL_DEPTH_TEST );
++    const GLboolean wasBlend     = glIsEnabled( GL_BLEND );
++    glDisable( GL_DEPTH_TEST );
++    glDisable( GL_BLEND );
++#else
+     glPushAttrib( GL_ENABLE_BIT | GL_TRANSFORM_BIT | GL_TEXTURE_BIT );
+     glDisable( GL_ALPHA_TEST );
+     glDisable( GL_DEPTH_TEST );
+@@ -233,6 +284,7 @@ void VTKViewer_OpenGLRenderer::Clear(void)
+     glLoadIdentity();
+ 
+     glOrtho( aTileViewport[0], aTileViewport[2], aTileViewport[1], aTileViewport[3], -1.0, 1.0 );
++#endif
+ 
+     if( this->GradientBackground )
+     {
+@@ -243,7 +295,11 @@ void VTKViewer_OpenGLRenderer::Clear(void)
+       GetCornersColor(corners); 
+ 
+ #ifdef VTK_OPENGL2
++#ifdef __APPLE__
++      if (this->OpenGLHelper.IsInitialized() && this->BackgroundProgram != 0)
++#else
+       if (this->OpenGLHelper.IsInitialized())
++#endif
+       {
+         if (this->VertexArrayObject == 0)
+         {
+@@ -325,21 +381,27 @@ void VTKViewer_OpenGLRenderer::Clear(void)
+     {
+       if( VTKViewer_Texture* aTexture = VTKViewer_Texture::SafeDownCast( this->BackgroundTexture ) )
+       {
++#ifndef __APPLE__
+         glEnable( GL_TEXTURE_2D );
++#endif
+ 
+         aTexture->Render( this );
+ 
++#ifndef __APPLE__
+         // NOTE: By default the mode is GL_MODULATE. Since the user
+         // cannot set the mode, the default is set to replace.
+         glTexEnvf( GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE );
++#endif
+         glTexParameterf( GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR );
+         glTexParameterf( GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR );
+ 
++#ifndef __APPLE__
+         // NOTE: vtkTexture Render enables the alpha test
+         // so that no buffer is affected if alpha of incoming fragment is
+         // below the threshold. Here we have to enable it so that it won't
+         // rejects the fragments of the quad as the alpha is set to 0 on it.
+         glDisable( GL_ALPHA_TEST );
++#endif
+ 
+         GLfloat texX = 1.F; // texture <s> coordinate
+         GLfloat texY = 1.F; // texture <t> coordinate
+@@ -356,7 +418,11 @@ void VTKViewer_OpenGLRenderer::Clear(void)
+           texY = (GLfloat)aViewHeight / (GLfloat)aHeight; texY *= -1;
+         }
+ #ifdef VTK_OPENGL2
++#ifdef __APPLE__
++        if (this->OpenGLHelper.IsInitialized() && this->BackgroundProgram != 0)
++#else
+         if (this->OpenGLHelper.IsInitialized())
++#endif
+         {
+           if (this->VertexArrayObject == 0)
+           {
+@@ -414,7 +480,11 @@ void VTKViewer_OpenGLRenderer::Clear(void)
+           this->OpenGLHelper.vglEnableVertexAttribArrayARB (bgColorAttrib);
+ 
+           this->OpenGLHelper.vglUniform1iARB (this->myLocations.UseTexture, 1);
++#ifdef __APPLE__
++          this->OpenGLHelper.vglUniform1iARB (this->myLocations.BackgroundTexture, 0); // texture unit 0, not GL_TEXTURE0
++#else
+           this->OpenGLHelper.vglUniform1iARB (this->myLocations.BackgroundTexture, GL_TEXTURE0);
++#endif
+ 
+           glDrawArrays(GL_TRIANGLE_FAN, 0, 4);
+ 
+@@ -453,6 +523,13 @@ void VTKViewer_OpenGLRenderer::Clear(void)
+       }
+     }
+ 
++#ifdef __APPLE__
++    // Restore settings.
++    if ( wasDepthTest )
++      glEnable( GL_DEPTH_TEST );
++    if ( wasBlend )
++      glEnable( GL_BLEND );
++#else
+     // Restore settings.
+     {
+       glEnable( GL_ALPHA_TEST );
+@@ -471,5 +548,6 @@ void VTKViewer_OpenGLRenderer::Clear(void)
+     glMatrixMode( GL_MODELVIEW );
+ 
+     glPopAttrib();
++#endif
+   }
+ }
+diff --git a/src/VTKViewer/VTKViewer_OpenGLRenderer.h b/src/VTKViewer/VTKViewer_OpenGLRenderer.h
+index b629535..41af19c 100644
+--- a/src/VTKViewer/VTKViewer_OpenGLRenderer.h
++++ b/src/VTKViewer/VTKViewer_OpenGLRenderer.h
+@@ -61,10 +61,19 @@ private:
+ 
+ #ifdef VTK_OPENGL2
+   VTKViewer_OpenGLHelper OpenGLHelper;
++#ifdef __APPLE__
++  VTKViewer_GLhandle            BackgroundProgram;
++  VTKViewer_GLhandle            BackgroundVertexShader;
++  VTKViewer_GLhandle            BackgroundFragmentShader;
++#else
+   GLhandleARB            BackgroundProgram;
+   GLhandleARB            BackgroundVertexShader;
+   GLhandleARB            BackgroundFragmentShader;
++#endif
+   GLuint                 VertexArrayObject;
++#ifdef __APPLE__
++  bool                   BackgroundShaderFailed; // do not try to compile again at each rendering
++#endif
+ 
+   struct Locations
+   {
+diff --git a/src/VTKViewer/VTKViewer_PolyDataMapper.cxx b/src/VTKViewer/VTKViewer_PolyDataMapper.cxx
+index d8945b4..e44c400 100644
+--- a/src/VTKViewer/VTKViewer_PolyDataMapper.cxx
++++ b/src/VTKViewer/VTKViewer_PolyDataMapper.cxx
+@@ -50,25 +50,7 @@
+ # ifndef GLX_GLXEXT_LEGACY
+ #  define GLX_GLXEXT_LEGACY
+ # endif
+-#ifdef __APPLE__
+-#import <mach-o/dyld.h>
+-#import <stdlib.h>
+-#import <string.h>
+-void * glXGetProcAddressARB (const GLubyte *name)
+-
+-{
+-    NSSymbol symbol;
+-    char *symbolName;
+-    symbolName = (char *)malloc (strlen ((const char *)name) + 2); // 1
+-    strcpy(symbolName + 1, (const char *)name); // 2
+-    symbolName[0] = '_'; // 3
+-    symbol = NULL;
+-    if (NSIsSymbolNameDefined (symbolName)) // 4
+-        symbol = NSLookupAndBindSymbol (symbolName);
+-    free (symbolName); // 5
+-    return symbol ? NSAddressOfSymbol (symbol) : NULL; // 6
+-}
+-#else
++#ifndef __APPLE__
+ # include <GL/glx.h>
+ #endif
+ # include <dlfcn.h>
+@@ -76,6 +58,13 @@ void * glXGetProcAddressARB (const GLubyte *name)
+ # include <wingdi.h>
+ #endif
+ 
++#ifdef __APPLE__
++// <OpenGL/gl.h> is the 2.1 header: name the 3.2 core enum by hand
++# ifndef GL_PROGRAM_POINT_SIZE
++#  define GL_PROGRAM_POINT_SIZE 0x8642
++# endif
++
++#endif
+ #ifndef VTK_IMPLEMENT_MESA_CXX
+ vtkStandardNewMacro(VTKViewer_PolyDataMapper)
+ #endif
+@@ -136,6 +125,13 @@ VTKViewer_PolyDataMapper::VTKViewer_PolyDataMapper()
+ #ifdef VTK_OPENGL2
+   this->VertexShader              = 0;
+   this->FragmentShader            = 0;
++#ifdef __APPLE__
++  this->VertexArrayObject         = 0;
++#endif
++#endif
++#ifdef __APPLE__
++  this->mySavedDepthTest          = GL_FALSE;
++  this->mySavedDepthFunc          = GL_LESS;
+ #endif
+ 
+   this->OpenGLHelper.Init();
+@@ -164,11 +160,26 @@ int VTKViewer_PolyDataMapper::InitShader()
+ #if defined(WIN32) && defined(UNICODE)
+ 	std::wstring wFilePath = std::wstring(_wgetenv(L"GUI_ROOT_DIR")) + L"/share/salome/resources/gui/Point";
+ 	std::string filePath = Kernel_Utils::utf8_encode_s(wFilePath.c_str());
++#else
++#ifdef __APPLE__
++  const char* aGuiRootDir = getenv( "GUI_ROOT_DIR" );
++  if( !aGuiRootDir )
++  {
++    MESSAGE("GUI_ROOT_DIR is not set: point sprite shaders not found");
++    return ES_Error;
++  }
++  std::string filePath = std::string( aGuiRootDir ) + "/share/salome/resources/gui/Point";
+ #else
+   std::string filePath = std::string( getenv( "GUI_ROOT_DIR") ) + "/share/salome/resources/gui/Point";
+ #endif
++#endif
++#ifdef __APPLE__
++  if( !this->OpenGLHelper.CreateShaderProgram(filePath, this->PointProgram, this->VertexShader, this->FragmentShader) )
++    return ES_Error;
++#else
+   if( !this->OpenGLHelper.CreateShaderProgram(filePath, this->PointProgram, this->VertexShader, this->FragmentShader) )
+     return false;
++#endif
+ 
+   // Get uniform locations.
+   GLint current_program;
+@@ -179,7 +190,6 @@ int VTKViewer_PolyDataMapper::InitShader()
+   this->myLocations.Projection          = this->OpenGLHelper.vglGetUniformLocationARB( this->PointProgram, "uProjectionMatrix" );
+   this->myLocations.GeneralPointSize    = this->OpenGLHelper.vglGetUniformLocationARB( this->PointProgram, "uGeneralPointSize" );
+   this->myLocations.PointSprite         = this->OpenGLHelper.vglGetUniformLocationARB( this->PointProgram, "uPointSprite" );
+-
+   this->OpenGLHelper.vglUseProgramObjectARB( current_program );
+ 
+   this->OpenGLHelper.vglGenVertexArraysARB(1, &this->VertexArrayObject);
+@@ -187,14 +197,30 @@ int VTKViewer_PolyDataMapper::InitShader()
+ #if defined(WIN32) && defined(UNICODE)
+ 	std::wstring wFilePath = std::wstring(_wgetenv( L"GUI_ROOT_DIR" ) ) + L"/share/salome/resources/gui/Vertex_Program_ARB.txt";
+ 	std::string fileName = Kernel_Utils::utf8_encode( wFilePath.c_str() );
++#else
++#ifdef __APPLE__
++  const char* aGuiRootDir = getenv( "GUI_ROOT_DIR" );
++  if( !aGuiRootDir )
++    return ES_Error;
++  std::string fileName = std::string( aGuiRootDir ) +
++                         "/share/salome/resources/gui/Vertex_Program_ARB.txt";
+ #else
+   std::string fileName = std::string( getenv( "GUI_ROOT_DIR") ) +
+                          "/share/salome/resources/gui/Vertex_Program_ARB.txt";
++#endif
+ #endif
+ 
+   char* shader = GUI_OPENGL::readFromFile( fileName );
++#ifdef __APPLE__
++  if( !shader )
++    return ES_Error;
++#endif
+ 
++#ifdef __APPLE__
++  VTKViewer_GLhandle VertexShader = this->OpenGLHelper.vglCreateShaderObjectARB( GL_VERTEX_SHADER_ARB );
++#else
+   GLhandleARB VertexShader = this->OpenGLHelper.vglCreateShaderObjectARB( GL_VERTEX_SHADER_ARB );
++#endif
+   this->OpenGLHelper.vglShaderSourceARB( VertexShader, 1, (const GLcharARB**)&shader, NULL );
+   this->OpenGLHelper.vglCompileShaderARB( VertexShader );
+ 
+@@ -391,6 +417,20 @@ int VTKViewer_PolyDataMapper::GetMarkerTexture()
+ //-----------------------------------------------------------------------------
+ int VTKViewer_PolyDataMapper::InitExtensions()
+ {
++#ifdef __APPLE__
++  // Test the helper first: if VTKViewer_OpenGLHelper::Init() stopped on a
++  // missing entry point, vglGetStringiARB is NULL (call at address 0).
++  if( !this->OpenGLHelper.IsInitialized() )
++  {
++    MESSAGE("Initializing ARB extensions failed");
++    return ES_Error;
++  }
++#endif
++#if defined(VTK_OPENGL2) && defined(__APPLE__)
++  // macOS core profile (3.2+): point sprites, buffer objects and GLSL are
++  // part of the core API and are not listed in GL_EXTENSIONS.
++  return this->InitShader();
++#else
+ #ifdef VTK_OPENGL2
+   int n = 0;
+   std::ostringstream strm;
+@@ -415,11 +455,22 @@ int VTKViewer_PolyDataMapper::InitExtensions()
+   }
+ 
+   return this->InitShader();
++#endif
+ }
+ 
+ //-----------------------------------------------------------------------------
+ void VTKViewer_PolyDataMapper::InitPointSprites()
+ {
++#ifdef __APPLE__
++  // Core profile: point sprites are always on (gl_PointCoord), the alpha
++  // test is done by "discard" in Point.fs.glsl, and there is no attribute
++  // stack: save the depth states by hand.
++  glEnable( GL_PROGRAM_POINT_SIZE );
++  this->mySavedDepthTest = glIsEnabled( GL_DEPTH_TEST );
++  glGetIntegerv( GL_DEPTH_FUNC, &this->mySavedDepthFunc );
++  glDepthFunc( GL_LEQUAL );
++  glEnable( GL_DEPTH_TEST );
++#else
+   glEnable( GL_POINT_SPRITE_ARB );
+   glEnable( GL_VERTEX_PROGRAM_POINT_SIZE_ARB );
+ 
+@@ -439,15 +490,23 @@ void VTKViewer_PolyDataMapper::InitPointSprites()
+   glDisable( GL_LIGHTING );
+ 
+   glDisable( GL_COLOR_MATERIAL );
++#endif
+ }
+ 
+ //-----------------------------------------------------------------------------
+ void VTKViewer_PolyDataMapper::CleanupPointSprites()
+ {
++#ifdef __APPLE__
++  glDepthFunc( this->mySavedDepthFunc );
++  if( !this->mySavedDepthTest )
++    glDisable( GL_DEPTH_TEST );
++  glDisable( GL_PROGRAM_POINT_SIZE );
++#else
+   glPopAttrib();
+ 
+   glDisable( GL_VERTEX_PROGRAM_POINT_SIZE_ARB );
+   glDisable( GL_POINT_SPRITE_ARB );
++#endif
+ }
+ 
+ //-----------------------------------------------------------------------------
+@@ -456,7 +515,9 @@ void VTKViewer_PolyDataMapper::InitTextures()
+   if( !this->ImageData.GetPointer() )
+     return;
+ 
++#ifndef __APPLE__
+   glEnable( GL_TEXTURE_2D );
++#endif
+   if( this->PointSpriteTexture == 0 ) {
+     glGenTextures( 1, &this->PointSpriteTexture );
+   }
+@@ -464,7 +525,9 @@ void VTKViewer_PolyDataMapper::InitTextures()
+   this->OpenGLHelper.vglActiveTextureARB( GL_TEXTURE0 );
+ #endif
+   glBindTexture( GL_TEXTURE_2D, this->PointSpriteTexture );
++#ifndef __APPLE__
+   glTexEnvf( GL_POINT_SPRITE_ARB, GL_COORD_REPLACE_ARB, GL_TRUE );
++#endif
+   glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT );
+   glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT );
+   
+@@ -482,9 +545,22 @@ void VTKViewer_PolyDataMapper::InitTextures()
+                 GL_RGBA, GL_UNSIGNED_BYTE, dataPtr );
+ 
+ #ifdef VTK_OPENGL2
++#ifdef __APPLE__
++  // Set sampler: the value is the texture unit index (0), not GL_TEXTURE0,
++  // and it applies to the program in use, so bind PointProgram for it.
++  if( this->ExtensionsInitialized == ES_Ok && this->PointProgram != 0 )
++  {
++    GLint current_program = 0;
++    glGetIntegerv( GL_CURRENT_PROGRAM, &current_program );
++    this->OpenGLHelper.vglUseProgramObjectARB( this->PointProgram );
++    this->OpenGLHelper.vglUniform1iARB( this->myLocations.PointSprite, 0 );
++    this->OpenGLHelper.vglUseProgramObjectARB( current_program );
++  }
++#else
+   // Set sampler.
+   this->OpenGLHelper.vglUniform1iARB( this->myLocations.PointSprite, GL_TEXTURE0 );
+ #endif
++#endif
+ }
+ 
+ //-----------------------------------------------------------------------------
+@@ -494,7 +570,13 @@ void VTKViewer_PolyDataMapper::RenderPiece( vtkRenderer* ren, vtkActor* act )
+     this->BallEnabled;
+   if( isUsePointSprites )
+   {
++#ifdef __APPLE__
++    // Initialize once: after a failure (shader not compiled...) the
++    // standard VTK rendering is used, without compiling again at each frame.
++    if( this->ExtensionsInitialized == ES_None )
++#else
+     if( this->ExtensionsInitialized != ES_Ok )
++#endif
+       this->ExtensionsInitialized = this->InitExtensions();
+     this->InitPointSprites();
+     this->InitTextures();
+diff --git a/src/VTKViewer/VTKViewer_PolyDataMapper.h b/src/VTKViewer/VTKViewer_PolyDataMapper.h
+index 8967e4f..c66329e 100644
+--- a/src/VTKViewer/VTKViewer_PolyDataMapper.h
++++ b/src/VTKViewer/VTKViewer_PolyDataMapper.h
+@@ -134,12 +134,27 @@ private:
+   vtkSmartPointer<vtkImageData> ImageData;
+ 
+   VTKViewer_OpenGLHelper OpenGLHelper;
++
++#ifdef __APPLE__
++  VTKViewer_GLhandle PointProgram;
++#else
+   GLhandleARB PointProgram;
++#endif
++
+ #ifdef VTK_OPENGL2
++#ifdef __APPLE__
++  VTKViewer_GLhandle VertexShader;
++  VTKViewer_GLhandle FragmentShader;
++#else
+   GLhandleARB VertexShader;
+   GLhandleARB FragmentShader;
++#endif
+   GLuint      VertexArrayObject;
+ #endif
++#ifdef __APPLE__
++  GLboolean   mySavedDepthTest;   // no glPushAttrib() in a core profile
++  GLint       mySavedDepthFunc;
++#endif
+ 
+   struct Locations {
+     static const GLint INVALID_LOCATION = -1;
+diff --git a/tools/PyConsole/src/python/CMakeLists.txt b/tools/PyConsole/src/python/CMakeLists.txt
+index dcaabce..32dccd7 100644
+--- a/tools/PyConsole/src/python/CMakeLists.txt
++++ b/tools/PyConsole/src/python/CMakeLists.txt
+@@ -122,9 +122,11 @@ else(SALOME_USE_PYSIDE)
+   ADD_LIBRARY(PyConsolePy ${PyConsolePy_SOURCES})
+   IF(WIN32)
+     SET_TARGET_PROPERTIES(PyConsolePy PROPERTIES SUFFIX ".pyd" DEBUG_OUTPUT_NAME PyConsolePy_d RELEASE_OUTPUT_NAME PyConsolePy)
+-  ELSE(WIN32)
++  ELSEIF(APPLE)
++      SET_TARGET_PROPERTIES(PyConsolePy PROPERTIES PREFIX "" SUFFIX ".so")
++  ELSE()
+     SET_TARGET_PROPERTIES(PyConsolePy PROPERTIES PREFIX "")
+-  ENDIF(WIN32)
++  ENDIF()
+   TARGET_LINK_LIBRARIES(PyConsolePy ${_link_LIBRARIES})
+   INSTALL(TARGETS PyConsolePy EXPORT ${PYCONSOLE_EXPORT_NAME}TargetGroup DESTINATION ${PYCONSOLE_INSTALL_PYTHON})
+ endif(SALOME_USE_PYSIDE)
+diff --git a/tools/PyEditor/src/python/CMakeLists.txt b/tools/PyEditor/src/python/CMakeLists.txt
+index 89a99b6..687c54c 100644
+--- a/tools/PyEditor/src/python/CMakeLists.txt
++++ b/tools/PyEditor/src/python/CMakeLists.txt
+@@ -127,9 +127,11 @@ else (SALOME_USE_PYSIDE)
+   ADD_LIBRARY(PyEditorPy ${PyEditorPy_SOURCES})
+   IF(WIN32)
+     SET_TARGET_PROPERTIES(PyEditorPy PROPERTIES SUFFIX ".pyd" DEBUG_OUTPUT_NAME PyEditorPy_d RELEASE_OUTPUT_NAME PyEditorPy)
+-  ELSE(WIN32)
++  ELSEIF(APPLE)
++    SET_TARGET_PROPERTIES(PyEditorPy PROPERTIES PREFIX "" SUFFIX ".so")
++  ELSE()
+     SET_TARGET_PROPERTIES(PyEditorPy PROPERTIES PREFIX "")
+-  ENDIF(WIN32)
++  ENDIF()
+   TARGET_LINK_LIBRARIES(PyEditorPy ${_link_LIBRARIES})
+   INSTALL(TARGETS PyEditorPy EXPORT ${PYEDITOR_EXPORT_NAME}TargetGroup DESTINATION ${PYEDITOR_INSTALL_PYTHON})
+ endif(SALOME_USE_PYSIDE)

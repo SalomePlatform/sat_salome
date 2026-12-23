@@ -244,9 +244,9 @@ index d37e2cd..03fcc06 100755
                  self.addToVariable("DYLD_FALLBACK_LIBRARY_PATH", value)
              else:
 -                self.addToVariable("DYLD_LIBRARY_PATH", value)
-+                self.addToVariable("DYLD_LIBRARY_PATH", value, dup_check=dup_check)
++                self.addToVariable("DYLD_LIBRARY_PATH", value)
 +                # dlopen() also reads LD_LIBRARY_PATH, which SIP does not remove
-+                self.addToVariable("LD_LIBRARY_PATH", value, dup_check=dup_check)
++                self.addToVariable("LD_LIBRARY_PATH", value)
          else:
              self.addToVariable("LD_LIBRARY_PATH", value)
  
