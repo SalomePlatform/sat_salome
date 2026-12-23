@@ -81,7 +81,7 @@ default_macOS:
 
 version_V9_16_0_macOS:
 {
-    patches : [ "gui-pr7-v9_16_0-macos.patch" ]
+    patches : [ "gui-pr7-v9_16_0-macos_with_retina_picking.patch" ]
 }
 
 default_FD44:

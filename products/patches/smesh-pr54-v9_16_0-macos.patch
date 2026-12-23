@@ -374,6 +374,25 @@ index 8416165d..c694969b 100644
  #include <Basics_OCCTVersion.hxx>
  
  #if OCC_VERSION_LARGE < 0x07080000
+diff --git a/src/SMESHGUI/SMESHGUI_ClippingDlg.cxx b/src/SMESHGUI/SMESHGUI_ClippingDlg.cxx
+index 1db49b103..0f6cd2af2 100644
+--- a/src/SMESHGUI/SMESHGUI_ClippingDlg.cxx
++++ b/src/SMESHGUI/SMESHGUI_ClippingDlg.cxx
+@@ -1781,9 +1781,11 @@ void SMESHGUI_ClippingDlg::ClickOnApply()
+   if (myViewWindow) {
+     SUIT_OverrideCursor wc;
+ 
++    // focusWidget() can be null, e.g. on macOS when all input fields are disabled
+     QWidget *aCurrWid = this->focusWidget();
+-    aCurrWid->clearFocus();
+-    aCurrWid->setFocus();
+-
++    if (aCurrWid){
++      aCurrWid->clearFocus(); // remove focus: commits pending text, if any
++      aCurrWid->setFocus();   // give focus back to the same widget
++    }
+     SMESHGUI_ClippingPlaneInfoMap& aClippingPlaneInfoMap = mySMESHGUI->getClippingPlaneInfoMap();
+     SMESHGUI_ClippingPlaneInfoList& aClippingPlaneInfoList = aClippingPlaneInfoMap[ myViewWindow->getViewManager() ];
 diff --git a/src/SMESHGUI/SMESHGUI_ComputeDlg.cxx b/src/SMESHGUI/SMESHGUI_ComputeDlg.cxx
 index e52fd331..1b09d835 100644
 --- a/src/SMESHGUI/SMESHGUI_ComputeDlg.cxx
