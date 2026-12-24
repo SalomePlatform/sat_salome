@@ -231,6 +231,21 @@ index 3258bef4..f8b96ec5 100644
    ModuleBase_Tools::adjustMargins(aLayout);
  
    QString aLabelText = translate(theData->widgetLabel());
+diff --git a/src/ModuleBase/ModuleBase_WidgetFileSelector.cpp b/src/ModuleBase/ModuleBase_WidgetFileSelector.cpp
+index 59d013d6f..dbc5b67a2 100644
+--- a/src/ModuleBase/ModuleBase_WidgetFileSelector.cpp
++++ b/src/ModuleBase/ModuleBase_WidgetFileSelector.cpp
+@@ -68,8 +68,10 @@ ModuleBase_WidgetFileSelector::ModuleBase_WidgetFileSelector(QWidget* theParent,
+ 
+   QPushButton* aSelectPathBtn = new QPushButton("...", this);
+   aSelectPathBtn->setToolTip(tr("Select file..."));
++#if ! defined(__APPLE__)
+   aSelectPathBtn->setMaximumWidth(20);
+   aSelectPathBtn->setMaximumHeight(20);
++#endif
+   aMainLay->addWidget(aSelectPathBtn, 1, 1);
+   aMainLay->setColumnStretch(0, 1);
+   myPathField->setMinimumHeight(20);
 diff --git a/src/ModuleBase/ModuleBase_WidgetIntValue.cpp b/src/ModuleBase/ModuleBase_WidgetIntValue.cpp
 index c74e0b66..3e0125d7 100644
 --- a/src/ModuleBase/ModuleBase_WidgetIntValue.cpp
