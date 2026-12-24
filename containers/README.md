@@ -80,12 +80,6 @@ To compile and launch SALOME, please follow the steps below. This assumes that D
   To check that everything is working as it should, run in the python console
   
   ```python
-     from salome.kernel import salome_test
-  ```
-
-  Please note that for releases prior to or equal to SALOME 9.16.0, the command line reads:
-  
-  ```python
      import salome_test
   ```
 
@@ -193,6 +187,6 @@ Main differences with Docker to keep in mind:
          $SALOME_WORKSPACE/SALOME-master-native-UB24.04/salome test -R GEOM
   ```
 
-  To check that everything works, run `from salome.kernel import salome_test` in the SALOME Python console (`import salome_test` for SALOME 9.16.0 and earlier).
+  To check that everything works, run `import salome_test` in the SALOME Python console.
 
   On a host with an NVIDIA GPU, add `--nv` to the `apptainer exec` command to use hardware-accelerated rendering. In that case, regenerate the launcher without `--use_mesa`.
